@@ -204,6 +204,8 @@ button:disabled{opacity:.45;cursor:default}
       <label class="row" style="grid-template-columns:auto 1fr">
         <input type="checkbox" id="optSky" checked> <span>Big clipped areas are sky, not lights</span></label>
       <p class="note">Tap ☀ on a light to make it the key light (the sun, a bare bulb). It gets the brightest value and every other light stays within 10× the dimmest.</p>
+      <button type="button" id="sunPick">Point out the sun</button>
+      <p class="note" id="sunOut"></p>
       <div class="lights" id="lights"></div>
     </section>
 
@@ -467,6 +469,48 @@ const HH = (() => {
       l.value = l.override != null ? l.override : l.auto;
     });
   }
+
+  /* Make a light at (cx, cy): the clipped pixels within radius r become a new light, carved out of any light
+     they belonged to. If too little there is blown out, the whole disc becomes the light (paints it in).
+     Returns the new light, with painted = true when the disc was painted. */
+  function addLightAt(img, det, cx, cy, r, thr = 250) {
+    const { w, h, data } = img, n = w * h, labels = det.labels;
+    const clipped = p => { const j = p * 4, m = Math.max(data[j], data[j + 1], data[j + 2]), lo = Math.min(data[j], data[j + 1], data[j + 2]); return m >= thr && lo >= thr * 0.6; };
+    const disc = [];
+    const R = Math.max(1, r);
+    for (let y = Math.max(0, Math.floor(cy - R)); y <= Math.min(h - 1, Math.ceil(cy + R)); y++)
+      for (let x = Math.floor(cx - R); x <= Math.ceil(cx + R); x++) {
+        if ((x + 0.5 - cx) ** 2 + (y + 0.5 - cy) ** 2 > R * R) continue;
+        const xx = ((x % w) + w) % w; disc.push(y * w + xx);
+      }
+    const hits = disc.filter(p => labels[p] > 0 || clipped(p));
+    const painted = hits.length < disc.length * 0.3, pts = painted ? disc : hits;
+    const id = det.lights.reduce((m, l) => Math.max(m, l.id), 0) + 1;
+    const from = det.lights.find(l => l.id === labels[pts[0]]);
+    for (const p of pts) labels[p] = id;
+    const L = { id, area: 0, frac: 0, glow: 0.5, color: from ? from.color.slice() : [1, 0.95, 0.88], override: null, auto: 1, value: 1,
+      star: { score: 0, spikes: 0, found: false }, painted, sun: true };
+    det.lights.push(L);
+    reindex(det, w, h);
+    return L;
+  }
+  // Rebuild pixel lists, sizes and centres after labels changed; drop lights left with no pixels.
+  function reindex(det, w, h) {
+    const n = w * h, labels = det.labels, byId = new Map(det.lights.map(l => [l.id, l]));
+    const cnt = new Map(), sx = new Map(), sy = new Map(), bb = new Map();
+    for (let p = 0; p < n; p++) { const l = labels[p]; if (!l) continue;
+      const x = p % w, y = (p - x) / w; cnt.set(l, (cnt.get(l) || 0) + 1); sx.set(l, (sx.get(l) || 0) + x); sy.set(l, (sy.get(l) || 0) + y);
+      const b = bb.get(l); if (!b) bb.set(l, [x, y, x, y]); else { if (x < b[0]) b[0] = x; if (y < b[1]) b[1] = y; if (x > b[2]) b[2] = x; if (y > b[3]) b[3] = y; } }
+    det.lights = det.lights.filter(l => cnt.get(l.id));
+    let off = 0; const startOf = new Map();
+    for (const l of det.lights) { startOf.set(l.id, off); l.start = off; l.area = cnt.get(l.id); l.end = off + l.area; off += l.area;
+      l.frac = l.area / n; l.cx = sx.get(l.id) / l.area; l.cy = sy.get(l.id) / l.area; l.bbox = bb.get(l.id); }
+    const fill = new Map(startOf), pix = new Int32Array(off);
+    for (let p = 0; p < n; p++) { const l = labels[p]; if (l && fill.has(l)) { pix[fill.get(l)] = p; fill.set(l, fill.get(l) + 1); } }
+    det.pix = pix;
+  }
+  // Sun radius in pixels: 0.265° half-angle. Pano: from the width; plate: from the focal length in px.
+  const sunRadiusPx = (w, fPx) => Math.max(1.5, fPx ? fPx * Math.tan(0.265 * Math.PI / 180) : w / (2 * Math.PI) * 0.265 * Math.PI / 180);
 
   // ---------- rebuild: sparse HDR values only where lights are ----------
   function build(img, det, o) {
@@ -1006,7 +1050,7 @@ const HH = (() => {
     return concat([lh, nm, data, ch, nm, eo]);
   }
 
-  return { S2L, l2s, l2sExact, DEFAULT_RANGE, starburst, detect, measure, dirOf, exifFocal, vanishingPoint, calibrate, edgeBlur, groundDepth, dofFit, lensInfo, fFrom35, upFrom, plateToPano, assign, build, getLin, hybridRGBA, encodePNG, decodePNG, fromHybrid, encodeEXR, encodeHDR, zipStore, crc32 };
+  return { S2L, l2s, l2sExact, DEFAULT_RANGE, starburst, addLightAt, sunRadiusPx, detect, measure, dirOf, exifFocal, vanishingPoint, calibrate, edgeBlur, groundDepth, dofFit, lensInfo, fFrom35, upFrom, plateToPano, assign, build, getLin, hybridRGBA, encodePNG, decodePNG, fromHybrid, encodeEXR, encodeHDR, zipStore, crc32 };
 })();
 if (typeof module !== 'undefined') module.exports = HH;
 </script>
@@ -1014,7 +1058,7 @@ if (typeof module !== 'undefined') module.exports = HH;
 {
 const $ = id => document.getElementById(id);
 const PRESETS = [['Indoor lamps', 4, 60], ['Overcast sky', 2, 40], ['Studio softboxes', 3, 25], ['Sun and sky', 8, 50000]];
-const S = { img: null, det: null, hdr: null, name: 'probe', hybrid: false, mode: 'result', sel: 0, map: null, pw: 0, ph: 0, pick: null, lit: null, shadow: null, meas: null, plate: null, lens: { A: [], B: [], draw: null, pend: null, exif: null, dof: [], dofPick: false } };
+const S = { img: null, det: null, hdr: null, name: 'probe', hybrid: false, mode: 'result', sel: 0, map: null, pw: 0, ph: 0, pick: null, lit: null, shadow: null, meas: null, sunPick: false, sunPt: null, plate: null, lens: { A: [], B: [], draw: null, pend: null, exif: null, dof: [], dofPick: false } };
 const view = $('view'), ctx = view.getContext('2d'), marks = $('marks');
 let dl; // downloads namespace, if the host offers one
 
@@ -1073,7 +1117,7 @@ async function fresh() {
   $('wrap').checked = Math.abs(w / h - 2) < 0.05;
   const ma = Math.max(4, Math.round(w * h * 2e-5));
   $('minArea').max = Math.max(2000, ma * 4); $('minArea').value = ma;
-  S.sel = 0; syncLabels(); setupPreview(); lensInit();
+  S.sel = 0; S.sunPt = null; S.sunPick = false; $('sunOut').textContent = ''; syncLabels(); setupPreview(); lensInit();
   await detect(true);
 }
 
@@ -1082,7 +1126,7 @@ const opts = () => ({ threshold: +$('thr').value, minArea: +$('minArea').value, 
 async function detect(ask) {
   if (!S.img || S.hybrid) return;
   busy(true);
-  await later(() => { S.det = HH.detect(S.img, opts()); });
+  await later(() => { S.det = HH.detect(S.img, opts()); if (S.sunPt) applySun(); });
   S.lit = S.shadow = S.meas = null; S.pick = null;
   await rebuild();
   busy(false);
@@ -1165,7 +1209,7 @@ function renderLights() {
   const t = +$('tint').value;
   box.innerHTML = S.det.lights.map(l => `<div class="light${l.id === S.sel ? ' sel' : ''}" data-id="${l.id}">
     <b>${l.id}</b><i class="sw" style="background:${hex(l.measuredColor || l.color.map(v => 1 + (v - 1) * t))}"></i>
-    <span><em>×${fmt(l.value)}</em>${l.measuredColor ? ' measured' : l.override != null ? ' set by you' : l.role === 'key' ? ' key light' : l.role === 'starburst' ? ' starburst found' : l.role === 'sky' ? ' sky' : ' auto'}<br>${l.area.toLocaleString()} px · halo ${l.glow.toFixed(1)} px</span>
+    <span><em>×${fmt(l.value)}</em>${l.measuredColor ? ' measured' : l.override != null ? ' set by you' : l.role === 'key' ? (l.sun ? ' sun' : ' key light') : l.role === 'starburst' ? ' starburst found' : l.role === 'sky' ? ' sky' : ' auto'}<br>${l.area.toLocaleString()} px · halo ${l.glow.toFixed(1)} px</span>
     <input type="number" min="1" step="any" inputmode="decimal" aria-label="Strength of light ${l.id}" placeholder="${fmt(l.auto)}" value="${l.override != null ? l.override : ''}" class="${l.override != null ? 'man' : ''}">
     <button type="button" class="key" aria-pressed="${!!l.key}" aria-label="Make light ${l.id} the key light" title="Key light">☀</button>
   </div>`).join('');
@@ -1196,7 +1240,7 @@ chips($('askChips'), p => { $('askMin').value = p[1]; $('askMax').value = p[2]; 
 chips($('chips'), p => { $('min').value = p[1]; $('max').value = p[2]; rebuild(); });
 
 // ---------- export ----------
-function setEnabled() { ['xPng', 'xExr', 'xHdr'].forEach(id => $(id).disabled = !S.img); document.querySelectorAll('#detCard input,#strCard input,#strCard select,#chips button').forEach(i => i.disabled = S.hybrid); if (S.hybrid) { $('ask').classList.remove('on'); $('strCard').classList.remove('want'); } }
+function setEnabled() { ['xPng', 'xExr', 'xHdr'].forEach(id => $(id).disabled = !S.img); document.querySelectorAll('#detCard input,#strCard input,#strCard select,#chips button,#sunPick').forEach(i => i.disabled = S.hybrid); if (S.hybrid) { $('ask').classList.remove('on'); $('strCard').classList.remove('want'); } }
 async function save(name, bytes) {
   const ext = name.split('.').pop();
   if (dl) {
@@ -1220,6 +1264,23 @@ async function exportAs(kind) {
   } finally { busy(false); }
 }
 $('xPng').onclick = () => exportAs('png'); $('xExr').onclick = () => exportAs('exr'); $('xHdr').onclick = () => exportAs('hdr');
+
+// ---------- point out the sun ----------
+function sunRadius() {
+  const { w, h } = S.img, pano = Math.abs(w / h - 2) < 0.05;
+  return HH.sunRadiusPx(w, pano ? 0 : camNow().f);
+}
+function applySun() {
+  const [x, y] = S.sunPt, r = sunRadius();
+  S.det.lights.forEach(l => { l.key = false; });
+  const L = HH.addLightAt(S.img, S.det, x, y, r, +$('thr').value);
+  L.key = true; S.sel = L.id;
+  const pano = Math.abs(S.img.w / S.img.h - 2) < 0.05;
+  $('sunOut').textContent = `Sun set as light ${L.id}: a ${(2 * r).toFixed(0)} px disc, the sun's real 0.53° at this ${pano ? 'panorama width' : `lens (${(+$('hfov').value).toFixed(0)}° FOV)`}. It gets the brightest value; the glare around it stays as dimmer light.` +
+    (L.painted ? ' Nothing is blown out there, so the disc is painted in: check the spot is right.' : '') + (pano || S.lens.A.length || S.lens.exif ? '' : ' Set the lens (step 2) first for the right size.');
+}
+function sunUI() { $('sunPick').textContent = S.sunPick ? 'Tap the sun…' : S.sunPt ? 'Point out the sun again' : 'Point out the sun'; $('sunPick').classList.toggle('go', S.sunPick); }
+$('sunPick').onclick = () => { if (!S.det) return; S.sunPick = !S.sunPick; S.pick = null; S.lens.draw = null; S.lens.dofPick = false; sunUI(); };
 
 // ---------- lens & framing ----------
 const D2R = Math.PI / 180, R2D = 180 / Math.PI;
@@ -1398,6 +1459,11 @@ view.addEventListener('click', e => {
     if (e.error) $('dofOut').textContent = e.error;
     else S.lens.dof.push({ x: e.x, y: e.y, width: e.width, d: null, auto: true });
     dofUpdate(); lensUI(); drawMarks(); return;
+  }
+  if (S.sunPick && S.det) {
+    S.sunPick = false; S.sunPt = [x, y]; busy(true);
+    later(() => applySun()).then(() => rebuild()).then(() => { busy(false); sunUI(); });
+    return;
   }
   if (S.lens.draw) {
     if (!S.lens.pend) S.lens.pend = [x, y];
