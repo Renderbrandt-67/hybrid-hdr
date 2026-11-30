@@ -9,7 +9,7 @@ Turns an ordinary 8-bit photo, panorama or film frame into an HDR light probe. I
 
 **Hybrid HDR PNG for Blender** (extension, [`blender/hybrid_hdr_png`](blender/hybrid_hdr_png))
 Brings the hybrid format into Blender 4.2+. It imports hybrid PNGs as a world environment and decodes them in the shader, so the probe uses 4 bytes per pixel instead of 16. It also exports any HDRI to the format, one at a time or a whole folder at once.
-Install it by downloading the zip from [Releases](../../releases) and dragging it into Blender, or use Preferences > Get Extensions > Install from Disk.
+Install it by downloading [`hybrid_hdr_png-1.0.0.zip`](https://github.com/Renderbrandt-67/hybrid-hdr/raw/main/dist/hybrid_hdr_png-1.0.0.zip) (also on [Releases](../../releases)) and dragging it into Blender, or use Preferences > Get Extensions > Install from Disk.
 It adds File > Import / Export > Hybrid HDR PNG, and a panel in World properties.
 To batch-convert from the command line: `blender -b -P blender/hybrid_hdr_png/__init__.py -- HDRI_FOLDER OUT_FOLDER --recursive`
 
