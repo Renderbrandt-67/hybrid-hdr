@@ -61,7 +61,7 @@ button:disabled{opacity:.45;cursor:default}
 .chips{display:flex;flex-wrap:wrap;gap:6px}
 .chips button{min-height:36px;padding:0 12px;font-size:14px;border-radius:20px}
 .lights{display:grid;gap:6px;max-height:360px;overflow:auto}
-.light{display:grid;grid-template-columns:26px 18px minmax(0,1fr) 110px;gap:8px;align-items:center;padding:6px;border-radius:8px;border:1px solid transparent;cursor:pointer}
+.light{display:grid;grid-template-columns:26px 18px minmax(0,1fr) 96px 40px;gap:8px;align-items:center;padding:6px;border-radius:8px;border:1px solid transparent;cursor:pointer}
 .light.sel{border-color:var(--hot);background:var(--field)}
 .light b{font:600 13px/26px Inter;text-align:center;background:var(--ink);color:var(--bg);border-radius:50%;width:26px}
 .sw{width:18px;height:18px;border-radius:4px;border:1px solid var(--line)}
@@ -69,6 +69,8 @@ button:disabled{opacity:.45;cursor:default}
 .light span em{font-style:normal;color:var(--ink);font-weight:600}
 .light input{min-height:36px;text-align:right}
 .light input.man{border-color:var(--hot)}
+.light .key{min-height:36px;padding:0;font-size:18px;line-height:1}
+.light .key[aria-pressed=true]{background:#ffd21f;border-color:#ffd21f;color:#000}
 .exports{display:grid;gap:8px}
 .exports button{text-align:left;display:flex;justify-content:space-between;gap:10px;align-items:center}
 .exports small{color:var(--mute)}
@@ -170,7 +172,7 @@ button:disabled{opacity:.45;cursor:default}
       <h2><i>3</i>Find lights</h2>
       <label class="row">Clip threshold <span class="val" id="thrOut"></span>
         <input type="range" id="thr" min="200" max="255" value="250">
-        <small>A pixel counts as clipped when its brightest channel reaches this 8-bit value.</small></label>
+        <small>A pixel counts as clipped when its brightest channel reaches this 8-bit value and the others are bright too. Saturated colours (a red sign, a blue tarp) are left alone.</small></label>
       <label class="row">Smallest light <span class="val" id="minAreaOut"></span>
         <input type="range" id="minArea" min="1" max="2000" value="10">
         <small>Clipped areas with fewer pixels than this stay plain 8-bit.</small></label>
@@ -197,6 +199,11 @@ button:disabled{opacity:.45;cursor:default}
           <option value="equal">All the same</option>
         </select>
         <small>The 8-bit image can't say which light is brighter. Glare size assumes a bigger bloom means a stronger source. Type a value on any light to override it.</small></label>
+      <label class="row" style="grid-template-columns:auto 1fr">
+        <input type="checkbox" id="optStar" checked> <span>A starburst marks the brightest light</span></label>
+      <label class="row" style="grid-template-columns:auto 1fr">
+        <input type="checkbox" id="optSky" checked> <span>Big clipped areas are sky, not lights</span></label>
+      <p class="note">Tap ☀ on a light to make it the key light (the sun, a bare bulb). It gets the brightest value and every other light stays within 10× the dimmest.</p>
       <div class="lights" id="lights"></div>
     </section>
 
@@ -266,7 +273,10 @@ const HH = (() => {
     const { w, h, data } = img, n = w * h, thr = o.threshold, wrap = !!o.wrap;
     const mask = new Uint8Array(n);
     for (let p = 0, i = 0; p < n; p++, i += 4) {
-      const m = Math.max(data[i], data[i + 1], data[i + 2]); if (m >= thr) mask[p] = 1;
+      // a light blows out its brightest channel and lifts the others too; a saturated surface (a red tarp)
+      // maxes one channel while the others stay low
+      const m = Math.max(data[i], data[i + 1], data[i + 2]), lo = Math.min(data[i], data[i + 1], data[i + 2]);
+      if (m >= thr && lo >= thr * 0.6) mask[p] = 1;
     }
     const comp = new Int32Array(n), areas = [0], nb = new Int32Array(8), stack = [];
     let nc = 0;
@@ -353,20 +363,107 @@ const HH = (() => {
         }
         const m = Math.max(...f); if (m > 0) color = f.map(v => v / m);
       }
-      lights.push({ id: l, start: s, end: e, area: e - s, cx: sx / (e - s), cy: sy / (e - s), bbox: [x0, y0, x1, y1], glow, color, override: null, auto: 1, value: 1 });
+      const Lr = { id: l, start: s, end: e, area: e - s, frac: (e - s) / n, cx: sx / (e - s), cy: sy / (e - s), bbox: [x0, y0, x1, y1], glow, color, override: null, auto: 1, value: 1 };
+      lights.push(Lr);
+    }
+    // starburst check on the larger lights (deepest clipped point as a first guess for the centre)
+    const order = lights.slice().sort((a, b) => b.area - a.area).slice(0, 12);
+    for (const L of lights) L.star = { score: 0, spikes: 0, found: false };
+    for (const L of order) {
+      let far = null, fd = -1;
+      const st = Math.max(1, Math.floor((L.end - L.start) / 4000));
+      for (let i = L.start; i < L.end; i += st) {
+        const p = pix[i], x = p % w, y = (p - x) / w;
+        let d = 0; while (d < 200) { d++; const ok = [[d, 0], [-d, 0], [0, d], [0, -d]].every(([dx, dy]) => { const xx = x + dx, yy = y + dy; return xx >= 0 && yy >= 0 && xx < w && yy < h && labels[yy * w + xx] === L.id; }); if (!ok) break; }
+        if (d > fd) { fd = d; far = [x, y]; }
+      }
+      L.star = starburst(img, L, far);
     }
     return { labels, pix, lights, dropped, clippedComponents: nc };
   }
 
   // rank: 'glare' = clipped radius + halo width, 'halo' = halo width only, 'equal' = all at max
   const score = (l, rank) => rank === 'halo' ? l.glow : Math.sqrt(l.area / Math.PI) + l.glow;
-  function assign(lights, min, max, rank = 'glare') {
+
+  // ---------- starburst (diffraction spikes) ----------
+  /* Rays are thin and brighter than both sides (ridges), and they sit at the same angle at every distance
+     from the centre. Branch edges are steps, not ridges; foliage ridges don't line up across distances.
+     Rays may show on only part of the circle (where the background is dark), so only ridges count. */
+  function starScoreAt(img, cx, cy, rIn, rOut) {
+    const { w, h, data } = img, NA = 720, NR = 10, d1 = 2, d2 = 8, tol = 1;
+    const rings = [], v = new Float64Array(NA);
+    for (let k = 0; k < NR; k++) {
+      const r = rIn + (rOut - rIn) * k / (NR - 1); let ok = 0, clip = 0;
+      for (let a = 0; a < NA; a++) {
+        const t = a / NA * 2 * Math.PI, x = Math.round(cx + r * Math.cos(t)), y = Math.round(cy + r * Math.sin(t));
+        if (x < 0 || y < 0 || x >= w || y >= h) { v[a] = NaN; continue; }
+        const j = (y * w + x) * 4; v[a] = (0.2126 * data[j] + 0.7152 * data[j + 1] + 0.0722 * data[j + 2]) / 255; ok++;
+        if (v[a] > 0.985) clip++;
+      }
+      if (ok < NA * 0.7 || clip > ok * 0.6) continue;
+      const R = new Uint8Array(NA);
+      for (let a = 0; a < NA; a++) {
+        if (isNaN(v[a])) continue;
+        let ls = 0, rs = 0, ln = 0, rn = 0;
+        for (let d = d1; d <= d2; d++) { const l = v[(a - d + NA) % NA], q = v[(a + d) % NA]; if (!isNaN(l)) { ls += l; ln++; } if (!isNaN(q)) { rs += q; rn++; } }
+        if (ln && rn && v[a] - Math.max(ls / ln, rs / rn) > 0.04) for (let d = -tol; d <= tol; d++) R[(a + d + NA) % NA] = 1;
+      }
+      rings.push(R);
+    }
+    if (rings.length < 6) return { score: 0, spikes: 0, nul: 0 };
+    const need = Math.ceil(rings.length * 0.7);
+    const countSpikes = offs => {
+      const C = new Uint8Array(NA);
+      rings.forEach((R, i) => { const o = offs[i]; for (let a = 0; a < NA; a++) if (R[a]) C[(a + o) % NA]++; });
+      const centres = []; let start = -1;
+      for (let a = 0; a <= NA; a++) { const on = a < NA && C[a] >= need; if (on && start < 0) start = a; if (!on && start >= 0) { centres.push((start + a - 1) / 2); start = -1; } }
+      if (centres.length > 1 && C[0] >= need && C[NA - 1] >= need) { const f = centres.shift(), l = centres.pop(); centres.push(((l + f + NA) / 2) % NA); }
+      return centres;
+    };
+    const ang = countSpikes(rings.map(() => 0)), spikes = ang.length;
+    // diffraction rays come in opposite pairs
+    let pairs = 0; const used = new Set();
+    ang.forEach((a, i) => { if (used.has(i)) return; const j = ang.findIndex((b, k) => k !== i && !used.has(k) && Math.abs((((b - a) % NA) + NA) % NA - NA / 2) <= 6); if (j >= 0) { pairs++; used.add(i); used.add(j); } });
+    let nul = 0, seed = 12345;
+    for (let t = 0; t < 12; t++) nul += countSpikes(rings.map(() => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % NA)).length;
+    nul /= 12;
+    return { score: spikes - nul + pairs, spikes, nul, pairs };
+  }
+  function starburst(img, L, inner) {
+    const { w } = img, r0 = Math.sqrt(L.area / Math.PI);
+    const rIn = Math.max(5, w * 0.004, Math.min(r0 * 1.05, w * 0.1)), rOut = Math.max(rIn * 2.5, rIn + w * 0.04);
+    // candidate centres: a grid over the clipped core, plus its deepest point
+    const [x0, y0, x1, y1] = L.bbox, step = Math.max(2, Math.round(Math.max(x1 - x0, y1 - y0) / 10));
+    let best = { score: 0, spikes: 0, nul: 0, pairs: 0 }, bx = L.cx, by = L.cy;
+    const tryAt = (x, y) => { const r = starScoreAt(img, x, y, rIn, rOut); if (r.score > best.score) { best = r; bx = x; by = y; } };
+    if (inner) tryAt(inner[0], inner[1]);
+    for (let y = y0; y <= y1; y += step) for (let x = x0; x <= x1; x += step) tryAt(x, y);
+    const found = best.spikes >= 4 && best.pairs >= 2 && best.spikes >= 3 * (best.nul + 0.5);
+    return { score: best.score, spikes: best.spikes, pairs: best.pairs, nul: best.nul, x: bx, y: by, found };
+  }
+
+  /* Strength assignment.
+     - Key lights (marked by hand with key = true, or else any light showing a starburst when o.star) get the
+       top value; every other light is then kept within [min, min x o.cap] (default 10): a key light is far
+       brighter than anything else in frame.
+     - With o.sky, clipped areas covering at least o.skyFrac of the image (default 0.5 %) count as bright sky
+       and get the dimmest value: big blown-out areas are sky or cloud, not light sources.
+     - The rest are spread between min and max on a log scale by rank ('glare', 'halo' or 'equal'). */
+  function assign(lights, min, max, rank = 'glare', o = {}) {
+    if (typeof o !== 'object') o = { star: !!o };
     min = Math.max(1, min); max = Math.max(min, max);
-    const g = lights.map(l => rank === 'equal' ? 0 : Math.log(score(l, rank)));
-    const lo = Math.min(...g), hi = Math.max(...g);
-    lights.forEach((l, i) => {
-      const t = hi > lo + 1e-9 ? (g[i] - lo) / (hi - lo) : 1;
-      l.auto = min * Math.pow(max / min, t);
+    const manual = lights.filter(l => l.key);
+    const keys = manual.length ? manual : (o.star ? lights.filter(l => l.star && l.star.found) : []);
+    const isKey = l => keys.includes(l);
+    const isSky = l => o.sky && !isKey(l) && (l.frac || 0) >= (o.skyFrac || 0.005);
+    const rest = lights.filter(l => !isKey(l) && !isSky(l));
+    const top = keys.length ? Math.min(max, min * (o.cap || 10)) : max;
+    const g = rest.map(l => rank === 'equal' ? 0 : Math.log(score(l, rank)));
+    const lo = g.length ? Math.min(...g) : 0, hi = g.length ? Math.max(...g) : 0;
+    rest.forEach((l, i) => { const t = hi > lo + 1e-9 ? (g[i] - lo) / (hi - lo) : 1; l.auto = min * Math.pow(top / min, t); });
+    lights.forEach(l => {
+      if (isKey(l)) l.auto = max; else if (isSky(l)) l.auto = min;
+      l.role = isKey(l) ? (manual.length ? 'key' : 'starburst') : isSky(l) ? 'sky' : '';
       l.value = l.override != null ? l.override : l.auto;
     });
   }
@@ -909,7 +1006,7 @@ const HH = (() => {
     return concat([lh, nm, data, ch, nm, eo]);
   }
 
-  return { S2L, l2s, l2sExact, DEFAULT_RANGE, detect, measure, dirOf, exifFocal, vanishingPoint, calibrate, edgeBlur, groundDepth, dofFit, lensInfo, fFrom35, upFrom, plateToPano, assign, build, getLin, hybridRGBA, encodePNG, decodePNG, fromHybrid, encodeEXR, encodeHDR, zipStore, crc32 };
+  return { S2L, l2s, l2sExact, DEFAULT_RANGE, starburst, detect, measure, dirOf, exifFocal, vanishingPoint, calibrate, edgeBlur, groundDepth, dofFit, lensInfo, fFrom35, upFrom, plateToPano, assign, build, getLin, hybridRGBA, encodePNG, decodePNG, fromHybrid, encodeEXR, encodeHDR, zipStore, crc32 };
 })();
 if (typeof module !== 'undefined') module.exports = HH;
 </script>
@@ -994,7 +1091,7 @@ async function detect(ask) {
 async function rebuild() {
   if (!S.det) return;
   const lo = Math.max(1, +$('min').value || 1), hi = Math.max(lo, +$('max').value || lo);
-  HH.assign(S.det.lights, lo, hi, $('rank').value);
+  HH.assign(S.det.lights, lo, hi, $('rank').value, { star: $('optStar').checked, sky: $('optSky').checked });
   await later(() => { S.hdr = HH.build(S.img, S.det, opts()); });
   renderLights(); render(); setEnabled(); measUI();
 }
@@ -1045,8 +1142,9 @@ function drawMarks() {
   marks.innerHTML = lensSvg + patchMark(S.lit, 'lit', '#ffd21f') + patchMark(S.shadow, 'shadow', '#7fb6ff') + S.det.lights.map(l => {
     const x = l.cx * sx, y = l.cy * sx, rad = Math.max(9, (Math.sqrt(l.area / Math.PI) + l.glow) * sx + 4), sel = l.id === S.sel;
     const lx = Math.min(r.width - 10, x + rad * .72 + 8), ly = Math.max(12, y - rad * .72 - 4);
-    return `<circle cx="${x}" cy="${y}" r="${rad}" fill="none" stroke="${sel ? '#ff5a36' : '#fff'}" stroke-width="${sel ? 2.5 : 1.5}" stroke-opacity=".9"/>` +
-      `<g><circle cx="${lx}" cy="${ly}" r="10" fill="${sel ? '#ff5a36' : '#000c'}"/><text x="${lx}" y="${ly + 4}" text-anchor="middle" font-size="11" font-weight="600" fill="#fff" font-family="Inter,sans-serif">${l.id}</text></g>`;
+    const keyish = l.role === 'key' || l.role === 'starburst';
+    return `<circle cx="${x}" cy="${y}" r="${rad}" fill="none" stroke="${sel ? '#ff5a36' : keyish ? '#ffd21f' : l.role === 'sky' ? '#9ab' : '#fff'}" stroke-width="${sel || keyish ? 2.5 : 1.5}" stroke-opacity=".9"${l.role === 'sky' ? ' stroke-dasharray="4 4"' : ''}/>` +
+      `<g><circle cx="${lx}" cy="${ly}" r="10" fill="${sel ? '#ff5a36' : keyish ? '#ffd21f' : '#000c'}"/><text x="${lx}" y="${ly + 4}" text-anchor="middle" font-size="11" font-weight="600" fill="${keyish && !sel ? '#000' : '#fff'}" font-family="Inter,sans-serif">${keyish ? '☀' : l.id}</text></g>`;
   }).join('');
 }
 const fmt = v => v >= 1000 ? Math.round(v).toLocaleString() : v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2);
@@ -1067,8 +1165,9 @@ function renderLights() {
   const t = +$('tint').value;
   box.innerHTML = S.det.lights.map(l => `<div class="light${l.id === S.sel ? ' sel' : ''}" data-id="${l.id}">
     <b>${l.id}</b><i class="sw" style="background:${hex(l.measuredColor || l.color.map(v => 1 + (v - 1) * t))}"></i>
-    <span><em>×${fmt(l.value)}</em>${l.measuredColor ? ' measured' : l.override != null ? ' set by you' : ' auto'}<br>${l.area.toLocaleString()} px · halo ${l.glow.toFixed(1)} px</span>
+    <span><em>×${fmt(l.value)}</em>${l.measuredColor ? ' measured' : l.override != null ? ' set by you' : l.role === 'key' ? ' key light' : l.role === 'starburst' ? ' starburst found' : l.role === 'sky' ? ' sky' : ' auto'}<br>${l.area.toLocaleString()} px · halo ${l.glow.toFixed(1)} px</span>
     <input type="number" min="1" step="any" inputmode="decimal" aria-label="Strength of light ${l.id}" placeholder="${fmt(l.auto)}" value="${l.override != null ? l.override : ''}" class="${l.override != null ? 'man' : ''}">
+    <button type="button" class="key" aria-pressed="${!!l.key}" aria-label="Make light ${l.id} the key light" title="Key light">☀</button>
   </div>`).join('');
 }
 function select(id, focus) {
@@ -1083,7 +1182,8 @@ function select(id, focus) {
 function chips(box, apply) { box.innerHTML = PRESETS.map((p, i) => `<button type="button" data-i="${i}">${p[0]} ${p[1]}–${p[2].toLocaleString()}</button>`).join(''); box.onclick = e => { const b = e.target.closest('button'); if (b) apply(PRESETS[+b.dataset.i]); }; }
 function openAsk() {
   const n = S.det.lights.length;
-  $('askTitle').textContent = `Found ${n} light${n === 1 ? '' : 's'}. How strong are they?`;
+  const st = S.det.lights.find(l => l.star && l.star.found);
+  $('askTitle').textContent = `Found ${n} light${n === 1 ? '' : 's'}. How strong are they?` + (st ? ` Light ${st.id} has a starburst, so it is set as the brightest.` : '');
   $('askMin').value = $('min').value; $('askMax').value = $('max').value;
   $('ask').classList.add('on'); $('strCard').classList.add('want');
 }
@@ -1272,13 +1372,18 @@ const soonBuild = () => { syncLabels(); clearTimeout(tBld); tBld = setTimeout(re
 ['thr', 'minArea'].forEach(id => $(id).addEventListener('input', soonDetect));
 $('wrap').addEventListener('change', soonDetect);
 ['feather', 'tint'].forEach(id => $(id).addEventListener('input', soonBuild));
-['min', 'max', 'rank'].forEach(id => $(id).addEventListener('change', rebuild));
+['min', 'max', 'rank', 'optStar', 'optSky'].forEach(id => $(id).addEventListener('change', rebuild));
 $('ev').addEventListener('input', () => { const v = +$('ev').value; $('evOut').textContent = (v > 0 ? '+' : '') + v + ' EV'; render(); });
 document.querySelector('.seg').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return; S.mode = b.dataset.mode;
   document.querySelectorAll('.seg button').forEach(x => x.setAttribute('aria-pressed', x === b)); render();
 });
-$('lights').addEventListener('click', e => { const r = e.target.closest('.light'); if (r) select(+r.dataset.id, false); });
+$('lights').addEventListener('click', e => {
+  const r = e.target.closest('.light'); if (!r) return;
+  const kb = e.target.closest('button.key');
+  if (kb) { const l = S.det.lights.find(x => x.id === +r.dataset.id); l.key = !l.key; S.sel = l.id; rebuild(); return; }
+  select(+r.dataset.id, false);
+});
 $('lights').addEventListener('change', e => {
   const inp = e.target; if (inp.tagName !== 'INPUT') return;
   const l = S.det.lights.find(x => x.id === +inp.closest('.light').dataset.id);
