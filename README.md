@@ -1,0 +1,40 @@
+# Hybrid HDR
+
+An HDR light probe that fits in an 8-bit PNG. The RGB channels are the image as usual; the alpha channel stores only the light above 1.0, on a log scale. In Blender, the probe stays an 8-bit texture and uses a quarter of the VRAM of a float EXR.
+
+## Tools
+
+**Hybrid HDR Light Probe** (web app): [open it](https://Renderbrandt-67.github.io/hybrid-hdr/)
+Turns an ordinary 8-bit photo, panorama or film frame into an HDR light probe. It finds the clipped light sources and rebuilds them above white, using the glow around each light to estimate its colour. You set their strength, or measure it from a shadow in the scene. For non-panoramic frames, it estimates the lens (FOV, tilt, roll and depth of field) and places the frame in a 360° probe at its true angular size. It exports a hybrid PNG, OpenEXR or Radiance .hdr. It runs in any browser with no install, and also works offline: download `index.html` and open it.
+
+**Hybrid HDR PNG for Blender** (extension, [`blender/hybrid_hdr_png`](blender/hybrid_hdr_png))
+Brings the hybrid format into Blender 4.2+. It imports hybrid PNGs as a world environment and decodes them in the shader, so the probe uses 4 bytes per pixel instead of 16. It also exports any HDRI to the format, one at a time or a whole folder at once.
+Install it by downloading the zip from [Releases](../../releases) and dragging it into Blender, or use Preferences > Get Extensions > Install from Disk.
+It adds File > Import / Export > Hybrid HDR PNG, and a panel in World properties.
+To batch-convert from the command line: `blender -b -P blender/hybrid_hdr_png/__init__.py -- HDRI_FOLDER OUT_FOLDER --recursive`
+
+**Hybrid HDR Compare** (script, [`blender/hybrid_compare.py`](blender/hybrid_compare.py))
+Checks whether the format holds up on your HDRIs. It renders a glossy product scene lit by each HDRI twice, once from the original float file and once from the hybrid PNG. For each HDRI it saves a side-by-side image with a difference map, and a report of render error, VRAM and disk size.
+
+```
+blender -b -P hybrid_compare.py -- studio.exr sky.hdr --out compare --samples 256 --res 1920x1080 --gpu
+```
+
+## The format
+
+| Alpha | Meaning |
+|---|---|
+| 255 | An ordinary 8-bit sRGB pixel, untouched |
+| < 255 | RGB = the light's colour (brightest channel = 1.0); brightness = `range ^ ((255 − alpha) / 255)` |
+
+`range` is stored in a PNG `tEXt` chunk: `HybridHDR` = `v1;range=65536;encoding=log;alpha255=ldr`. The default 65536 gives about 4.4% brightness steps from 1× to 65,536×.
+
+Decoders should decode each texel and then filter. Filtering the encoded values blends log-brightness and loses energy around small bright sources. The Blender extension does this with four nearest-texel lookups and a bilinear blend.
+
+The file is a normal PNG, so any viewer opens it, but lights appear see-through there. Don't re-save it in an editor that premultiplies alpha.
+
+More background and test results: [docs/writeup.md](docs/writeup.md).
+
+## License
+
+GPL-3.0-or-later. See [LICENSE](LICENSE).

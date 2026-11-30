@@ -1,0 +1,1324 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hybrid HDR Light Probe</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@600;800&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a precise darkroom instrument, quiet and technical.
+   IDEA: a light meter beside a light table: the image is the table, the panel is the meter.
+   PICTURE: the probe itself, large, with numbered rings on each detected light and a live exposure slider.
+   COLOUR and TYPE: white or near-black ground, graphite viewer, one hot coral for "above 1.0"; Archivo + Inter.
+   LAYOUT: viewer left (wide), meter panel right; stacks viewer then panel below 900px. */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#111214);--ink:light-dark(#141518,#ecebe8);--mute:light-dark(#5d6067,#9a9ca3);--line:light-dark(#e3e3df,#2a2c31);--panel:light-dark(#f4f4f1,#18191c);--hot:#ff5a36;--hot2:light-dark(#d93d1b,#ff7a5c);--stage:#1b1c1f;--field:light-dark(#fff,#0e0f11)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2{font-family:Archivo,Inter,sans-serif;margin:0;line-height:1.05;text-wrap:balance}
+h1{font-size:clamp(28px,4vw,40px);font-weight:800}
+h2{font-size:17px;font-weight:600;display:flex;gap:10px;align-items:center}
+h2 i{font-style:normal;width:24px;height:24px;border-radius:50%;background:var(--ink);color:var(--bg);font:600 13px/24px Inter;text-align:center;flex:none}
+header{padding:22px max(4vw,16px) 14px;display:flex;flex-wrap:wrap;gap:6px 24px;align-items:baseline}
+header p{margin:0;color:var(--mute);max-width:62ch}
+main{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:20px;padding:0 max(4vw,16px) 40px;align-items:start}
+@media(max-width:900px){main{grid-template-columns:minmax(0,1fr)}}
+.viewer{position:sticky;top:12px;align-self:start}
+@media(max-width:900px){.viewer{position:relative}}
+.stage{position:relative;background:var(--stage);border-radius:10px;overflow:hidden}
+.stage canvas{display:block;width:100%;height:auto;cursor:crosshair}
+.stage svg{position:absolute;pointer-events:none}
+.stage.drag{outline:3px dashed var(--hot);outline-offset:-8px}
+.busy{position:absolute;left:12px;top:12px;background:#000a;color:#fff;font-size:13px;padding:4px 10px;border-radius:20px;display:none}
+.busy.on{display:block}
+.bar{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;padding:12px 2px 4px}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.seg button{border:0;border-radius:0;background:transparent;min-height:40px;padding:0 14px}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.ev{display:flex;align-items:center;gap:10px;flex:1 1 260px}
+.ev input{flex:1}
+.ev output{font-variant-numeric:tabular-nums;width:64px;text-align:right;white-space:nowrap}
+.stat{color:var(--mute);font-size:14px;margin:4px 2px 0}
+.hint{font-size:14px;color:var(--mute);margin:2px 2px 0}
+.panel{display:grid;gap:14px}
+section.card{background:var(--panel);border-radius:10px;padding:16px;display:grid;gap:12px}
+section.card.want{box-shadow:0 0 0 2px var(--hot)}
+label.row{display:grid;grid-template-columns:1fr auto;gap:2px 10px;align-items:center;font-size:14px}
+label.row small{grid-column:1/-1;color:var(--mute);font-size:13px}
+label.row input[type=range]{grid-column:1/-1}
+input,select,button{font:inherit;font-size:16px;color:inherit}
+input[type=number],select{background:var(--field);border:1px solid var(--line);border-radius:7px;min-height:40px;padding:0 10px;width:100%}
+input[type=range]{accent-color:var(--hot);width:100%;min-height:32px}
+input[type=checkbox]{accent-color:var(--hot);width:20px;height:20px}
+button{background:var(--field);border:1px solid var(--line);border-radius:8px;min-height:44px;padding:0 16px;cursor:pointer}
+button.go{background:var(--hot);border-color:var(--hot);color:#fff;font-weight:600}
+button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:3px solid var(--hot2);outline-offset:2px}
+.val{font-variant-numeric:tabular-nums;white-space:nowrap}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.pair label{font-size:14px;display:grid;gap:4px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chips button{min-height:36px;padding:0 12px;font-size:14px;border-radius:20px}
+.lights{display:grid;gap:6px;max-height:360px;overflow:auto}
+.light{display:grid;grid-template-columns:26px 18px minmax(0,1fr) 110px;gap:8px;align-items:center;padding:6px;border-radius:8px;border:1px solid transparent;cursor:pointer}
+.light.sel{border-color:var(--hot);background:var(--field)}
+.light b{font:600 13px/26px Inter;text-align:center;background:var(--ink);color:var(--bg);border-radius:50%;width:26px}
+.sw{width:18px;height:18px;border-radius:4px;border:1px solid var(--line)}
+.light span{font-size:13px;color:var(--mute);line-height:1.3}
+.light span em{font-style:normal;color:var(--ink);font-weight:600}
+.light input{min-height:36px;text-align:right}
+.light input.man{border-color:var(--hot)}
+.exports{display:grid;gap:8px}
+.exports button{text-align:left;display:flex;justify-content:space-between;gap:10px;align-items:center}
+.exports small{color:var(--mute)}
+.note{font-size:13px;color:var(--mute);margin:0}
+.ask{position:absolute;top:12px;right:12px;width:min(340px,calc(100% - 24px));background:var(--bg);color:var(--ink);border-radius:10px;padding:16px;box-shadow:0 10px 40px #0007;display:none;gap:10px}
+.ask.on{display:grid}
+.ask h3{margin:0;font:600 17px/1.2 Archivo,Inter}
+.ask p{margin:0;font-size:14px;color:var(--mute)}
+@media(max-width:600px){.ask{position:static;width:auto;box-shadow:none;border:1px solid var(--line);margin-top:10px}}
+.empty{color:var(--mute);font-size:14px;margin:0}
+@media(prefers-reduced-motion:no-preference){section.card.want{animation:pulse 1.6s ease-in-out 2}@keyframes pulse{50%{box-shadow:0 0 0 6px #ff5a3640}}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Hybrid HDR light probe</h1>
+  <p>Load an 8-bit image. Clipped lights are found and rebuilt above 1.0, then saved as a hybrid PNG (alpha carries the overrange), OpenEXR or Radiance .hdr.</p>
+</header>
+<main>
+  <div class="viewer">
+    <div class="stage" id="stage">
+      <canvas id="view" width="1024" height="512" aria-label="Probe preview"></canvas>
+      <svg id="marks" aria-hidden="true"></svg>
+      <div class="busy" id="busy">Working…</div>
+    </div>
+      <form class="ask" id="ask">
+        <h3 id="askTitle">How strong are the lights?</h3>
+        <p>Multipliers on 8-bit white (1.0). The dimmest detected light gets the low value, the brightest the high one, the rest fall between on a log scale.</p>
+        <div class="pair">
+          <label>Dimmest light<input type="number" id="askMin" min="1" step="any" inputmode="decimal"></label>
+          <label>Brightest light<input type="number" id="askMax" min="1" step="any" inputmode="decimal"></label>
+        </div>
+        <div class="chips" id="askChips"></div>
+        <button class="go" type="submit">Apply</button>
+      </form>
+    <div class="bar">
+      <div class="seg" role="group" aria-label="View">
+        <button type="button" data-mode="result" aria-pressed="true">Result</button>
+        <button type="button" data-mode="original" aria-pressed="false">Original</button>
+        <button type="button" data-mode="heat" aria-pressed="false">Over 1.0</button>
+      </div>
+      <label class="ev">Exposure <input type="range" id="ev" min="-16" max="4" step="0.25" value="0"><output id="evOut">0 EV</output></label>
+    </div>
+    <p class="stat" id="stat"></p>
+    <p class="hint">Pull exposure down: rebuilt lights stay bright and keep their colour, while the original's clipped whites go grey. Tap a light to set its value.</p>
+  </div>
+
+  <div class="panel">
+    <section class="card">
+      <h2><i>1</i>Source</h2>
+      <div class="chips">
+        <button type="button" class="go" id="openBtn">Open image</button>
+        <button type="button" id="sampleBtn">Sample scene</button>
+      </div>
+      <input type="file" id="file" accept="image/*" hidden>
+      <p class="note" id="srcNote"></p>
+    </section>
+
+    <section class="card" id="lensCard">
+      <h2><i>2</i>Lens &amp; framing</h2>
+      <p class="note" id="lensNote"></p>
+      <div id="lensBody" style="display:grid;gap:12px">
+        <p class="note" id="exifLine"></p>
+        <p class="note">Or trace edges: two lines along one direction (A) and two along a direction at right angles to it (B). Floor tiles, table edges, building sides or window frames work well. Tap each line's two ends.</p>
+        <div class="pair">
+          <button type="button" id="drawA">Lines along A</button>
+          <button type="button" id="drawB">Lines along B</button>
+        </div>
+        <label class="row" style="grid-template-columns:auto 1fr">
+          <input type="checkbox" id="bVert"> <span>B lines are vertical (walls, poles, door frames)</span></label>
+        <div class="chips"><button type="button" id="clearLines">Clear lines</button></div>
+        <div class="pair" style="grid-template-columns:1fr 1fr 1fr">
+          <label>Horizontal FOV°<input type="number" id="hfov" min="5" max="170" step="any" value="60" inputmode="decimal"></label>
+          <label>Pitch°<input type="number" id="pitch" min="-89" max="89" step="any" value="0" inputmode="decimal"></label>
+          <label>Roll°<input type="number" id="roll" min="-89" max="89" step="any" value="0" inputmode="decimal"></label>
+        </div>
+        <p class="note" id="lensOut"></p>
+        <div style="border-top:1px solid var(--line);padding-top:12px;display:grid;gap:10px">
+          <h3 style="margin:0;font:600 15px/1.2 Archivo,Inter">Depth of field</h3>
+          <p class="note">Tap edges at different distances, some sharp and some blurred. Edges on the ground get their distance from the lens above and the camera height. For anything else, type the distance.</p>
+          <div class="pair">
+            <label>Camera height (m)<input type="number" id="camH" min="0.05" step="any" value="1.6" inputmode="decimal"></label>
+            <button type="button" id="dofPick" style="align-self:end">Add blur sample</button>
+          </div>
+          <div class="lights" id="dofList"></div>
+          <p class="note" id="dofOut"></p>
+        </div>
+        <label class="row">Outside the frame
+          <select id="fill" style="width:auto">
+            <option value="spread">Spread the frame's colours</option>
+            <option value="black">Black</option>
+          </select></label>
+        <button type="button" class="go" id="toPano">Place in 360° probe</button>
+      </div>
+      <button type="button" id="backPlate" hidden>Back to the original frame</button>
+    </section>
+
+    <section class="card" id="detCard">
+      <h2><i>3</i>Find lights</h2>
+      <label class="row">Clip threshold <span class="val" id="thrOut"></span>
+        <input type="range" id="thr" min="200" max="255" value="250">
+        <small>A pixel counts as clipped when its brightest channel reaches this 8-bit value.</small></label>
+      <label class="row">Smallest light <span class="val" id="minAreaOut"></span>
+        <input type="range" id="minArea" min="1" max="2000" value="10">
+        <small>Clipped areas with fewer pixels than this stay plain 8-bit.</small></label>
+      <label class="row">Edge feather <span class="val" id="featherOut"></span>
+        <input type="range" id="feather" min="0" max="8" step="0.5" value="2"></label>
+      <label class="row">Tint from fringe <span class="val" id="tintOut"></span>
+        <input type="range" id="tint" min="0" max="1" step="0.05" value="1">
+        <small>Colour each light from the glow around it. 0 keeps lights pure white.</small></label>
+      <label class="row" style="grid-template-columns:auto 1fr">
+        <input type="checkbox" id="wrap"> <span>360° panorama (wrap the left/right seam)</span></label>
+    </section>
+
+    <section class="card" id="strCard">
+      <h2><i>4</i>Light strength</h2>
+      <div class="pair">
+        <label>Dimmest light (×)<input type="number" id="min" min="1" step="any" value="5" inputmode="decimal"></label>
+        <label>Brightest light (×)<input type="number" id="max" min="1" step="any" value="50000" inputmode="decimal"></label>
+      </div>
+      <div class="chips" id="chips"></div>
+      <label class="row">Order lights by
+        <select id="rank" style="width:auto">
+          <option value="glare">Glare size</option>
+          <option value="halo">Halo width</option>
+          <option value="equal">All the same</option>
+        </select>
+        <small>The 8-bit image can't say which light is brighter. Glare size assumes a bigger bloom means a stronger source. Type a value on any light to override it.</small></label>
+      <div class="lights" id="lights"></div>
+    </section>
+
+    <section class="card" id="measCard">
+      <h2><i>5</i>Measure from a shadow</h2>
+      <p class="note">For a 360° probe with a hard shadow in it: tap a spot in direct light, then a spot in shadow on the same surface. The difference is the light's own contribution, so its colour and strength are measured, not guessed. Sky light is taken from the probe as recorded; other clipped lights count as plain white.</p>
+      <p class="note" id="measLight"></p>
+      <div class="pair">
+        <button type="button" id="pickLit">Pick lit spot</button>
+        <button type="button" id="pickShadow">Pick shadow spot</button>
+      </div>
+      <label class="row">Surface
+        <select id="surface" style="width:auto">
+          <option value="up">Ground (faces up)</option>
+          <option value="light">Faces the light</option>
+        </select></label>
+      <label class="row" style="grid-template-columns:auto 1fr">
+        <input type="checkbox" id="scaleOthers" checked> <span>Scale the other lights to match</span></label>
+      <p class="note" id="measOut"></p>
+      <button type="button" class="go" id="measApply" disabled>Apply to light</button>
+    </section>
+
+    <section class="card">
+      <h2><i>6</i>Export</h2>
+      <div class="exports">
+        <button type="button" id="xPng"><span>Hybrid PNG</span><small>8-bit + log overrange in alpha</small></button>
+        <button type="button" id="xExr"><span>OpenEXR</span><small>32-bit float, ZIP, for Blender</small></button>
+        <button type="button" id="xHdr"><span>Radiance .hdr</span><small>RGBE</small></button>
+      </div>
+      <p class="note" id="xNote">Alpha 255 means a plain 8-bit pixel. Below 255, the pixel's RGB holds the light's colour, and its brightness is 65536^((255 − alpha) / 255). Ordinary viewers show these lights as see-through spots. Open the PNG here again to decode it.</p>
+    </section>
+  </div>
+</main>
+
+<script>// Hybrid HDR core: detection, HDR rebuild, hybrid PNG, OpenEXR, Radiance HDR, zip.
+const HH = (() => {
+  const S2L = new Float32Array(256);
+  for (let i = 0; i < 256; i++) { const c = i / 255; S2L[i] = c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); }
+  const l2sExact = v => v <= 0 ? 0 : v >= 1 ? 255 : Math.round(255 * (v <= 0.0031308 ? v * 12.92 : 1.055 * Math.pow(v, 1 / 2.4) - 0.055));
+  const L2S = new Uint8Array(16385);
+  for (let i = 0; i <= 16384; i++) L2S[i] = l2sExact(i / 16384);
+  const l2s = v => v <= 0 ? 0 : v >= 1 ? 255 : L2S[(v * 16384 + 0.5) | 0];
+  const DEFAULT_RANGE = 65536;
+
+  function nb8(p, w, h, wrap, out) {
+    const x = p % w, y = (p - x) / w; let c = 0;
+    for (let dy = -1; dy <= 1; dy++) {
+      const yy = y + dy; if (yy < 0 || yy >= h) continue;
+      for (let dx = -1; dx <= 1; dx++) {
+        if (!dx && !dy) continue; let xx = x + dx;
+        if (xx < 0) { if (!wrap) continue; xx += w; } else if (xx >= w) { if (!wrap) continue; xx -= w; }
+        out[c++] = yy * w + xx;
+      }
+    }
+    return c;
+  }
+  function nb4(p, w, h, wrap, out) {
+    const x = p % w, y = (p - x) / w; let c = 0;
+    if (y > 0) out[c++] = p - w; if (y < h - 1) out[c++] = p + w;
+    if (x > 0) out[c++] = p - 1; else if (wrap) out[c++] = p + w - 1;
+    if (x < w - 1) out[c++] = p + 1; else if (wrap) out[c++] = p - w + 1;
+    return c;
+  }
+
+  // ---------- detection ----------
+  function detect(img, o) {
+    const { w, h, data } = img, n = w * h, thr = o.threshold, wrap = !!o.wrap;
+    const mask = new Uint8Array(n);
+    for (let p = 0, i = 0; p < n; p++, i += 4) {
+      const m = Math.max(data[i], data[i + 1], data[i + 2]); if (m >= thr) mask[p] = 1;
+    }
+    const comp = new Int32Array(n), areas = [0], nb = new Int32Array(8), stack = [];
+    let nc = 0;
+    for (let p = 0; p < n; p++) {
+      if (!mask[p] || comp[p]) continue;
+      nc++; comp[p] = nc; stack.push(p); let a = 0;
+      while (stack.length) {
+        const c = stack.pop(); a++;
+        const k = nb8(c, w, h, wrap, nb);
+        for (let i = 0; i < k; i++) { const r = nb[i]; if (mask[r] && !comp[r]) { comp[r] = nc; stack.push(r); } }
+      }
+      areas.push(a);
+    }
+    let ids = [];
+    for (let i = 1; i <= nc; i++) if (areas[i] >= o.minArea) ids.push(i);
+    ids.sort((a, b) => areas[b] - areas[a]);
+    const dropped = Math.max(0, ids.length - o.maxLights);
+    ids = ids.slice(0, o.maxLights);
+    const K = ids.length, remap = new Int32Array(nc + 1);
+    ids.forEach((c, j) => remap[c] = j + 1);
+    const labels = comp;
+    for (let p = 0; p < n; p++) labels[p] = remap[labels[p]];
+    const start = new Int32Array(K + 2);
+    for (let p = 0; p < n; p++) if (labels[p]) start[labels[p] + 1]++;
+    for (let k = 1; k <= K + 1; k++) start[k] += start[k - 1];
+    const fill = start.slice(), pix = new Int32Array(start[K + 1]);
+    for (let p = 0; p < n; p++) { const l = labels[p]; if (l) pix[fill[l]++] = p; }
+    // start[l] is offset of light l (1-based) -> pix range [start[l], start[l+1])
+    const stamp = new Int32Array(n);
+    const Dmax = Math.max(12, Math.min(160, Math.round(w * 0.03)));
+    const lights = [];
+    for (let l = 1; l <= K; l++) {
+      const s = start[l], e = start[l + 1];
+      let sx = 0, sy = 0, x0 = w, y0 = h, x1 = 0, y1 = 0;
+      let frontier = new Array(e - s);
+      for (let i = s; i < e; i++) {
+        const p = pix[i], x = p % w, y = (p - x) / w;
+        sx += x; sy += y; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+        stamp[p] = l; frontier[i - s] = p;
+      }
+      const layers = [], lcol = []; let cr = 0, cg = 0, cb = 0, cw = 0, ar = 0, ag = 0, ab = 0, aw = 0;
+      for (let d = 1; d <= Dmax; d++) {
+        const next = []; let sum = 0, sr = 0, sg = 0, sb = 0;
+        for (let f = 0; f < frontier.length; f++) {
+          const k = nb8(frontier[f], w, h, wrap, nb);
+          for (let i = 0; i < k; i++) {
+            const r = nb[i];
+            if (stamp[r] === l || mask[r]) continue;
+            stamp[r] = l; next.push(r);
+            const j = r * 4, lr = S2L[data[j]], lg = S2L[data[j + 1]], lb = S2L[data[j + 2]];
+            const lum = 0.2126 * lr + 0.7152 * lg + 0.0722 * lb; sum += lum; sr += lr; sg += lg; sb += lb;
+            if (d <= 4) {
+              // prefer bright fringe pixels: they are dominated by the light, not the surroundings
+              const mx = Math.max(lr, lg, lb);
+              if (mx >= 0.45) { cr += lr * mx; cg += lg * mx; cb += lb * mx; cw += mx; }
+              ar += lr * lum; ag += lg * lum; ab += lb * lum; aw += lum;
+            }
+          }
+        }
+        if (!next.length) break;
+        layers.push(sum / next.length); lcol.push([sr / next.length, sg / next.length, sb / next.length]); frontier = next;
+      }
+      let glow = 0.5;
+      if (layers.length) {
+        const tail = layers.slice(Math.floor(layers.length * 2 / 3));
+        const bg = tail.reduce((a, b) => a + b, 0) / tail.length;
+        const half = bg + 0.5 * (1 - bg);
+        let prev = 1; glow = layers.length;
+        for (let i = 0; i < layers.length; i++) {
+          if (layers[i] < half) { glow = i + (prev - half) / Math.max(1e-6, prev - layers[i]); break; }
+          prev = layers[i];
+        }
+        glow = Math.max(0.5, glow);
+      }
+      let color = [1, 1, 1];
+      if (cw <= 0) { cr = ar; cg = ag; cb = ab; cw = aw; }
+      if (cw > 0) {
+        let f = [cr / cw, cg / cw, cb / cw];
+        // remove the surroundings' colour (estimated from the outer layers) so the fringe shows the light's own tint
+        if (lcol.length > 3) {
+          const tl = lcol.slice(Math.floor(lcol.length * 2 / 3)), bgc = [0, 1, 2].map(k => tl.reduce((a, c) => a + c[k], 0) / tl.length);
+          const sub = f.map((v, k) => Math.max(0, v - bgc[k]));
+          if (Math.max(...sub) > 0.15 * Math.max(...f)) f = sub;
+        }
+        const m = Math.max(...f); if (m > 0) color = f.map(v => v / m);
+      }
+      lights.push({ id: l, start: s, end: e, area: e - s, cx: sx / (e - s), cy: sy / (e - s), bbox: [x0, y0, x1, y1], glow, color, override: null, auto: 1, value: 1 });
+    }
+    return { labels, pix, lights, dropped, clippedComponents: nc };
+  }
+
+  // rank: 'glare' = clipped radius + halo width, 'halo' = halo width only, 'equal' = all at max
+  const score = (l, rank) => rank === 'halo' ? l.glow : Math.sqrt(l.area / Math.PI) + l.glow;
+  function assign(lights, min, max, rank = 'glare') {
+    min = Math.max(1, min); max = Math.max(min, max);
+    const g = lights.map(l => rank === 'equal' ? 0 : Math.log(score(l, rank)));
+    const lo = Math.min(...g), hi = Math.max(...g);
+    lights.forEach((l, i) => {
+      const t = hi > lo + 1e-9 ? (g[i] - lo) / (hi - lo) : 1;
+      l.auto = min * Math.pow(max / min, t);
+      l.value = l.override != null ? l.override : l.auto;
+    });
+  }
+
+  // ---------- rebuild: sparse HDR values only where lights are ----------
+  function build(img, det, o) {
+    const { w, h, data } = img, n = w * h, { labels, pix } = det, total = pix.length;
+    const sidx = new Int32Array(n).fill(-1), sv = new Float32Array(total * 3), dist = new Uint8Array(total);
+    for (let i = 0; i < total; i++) sidx[pix[i]] = i;
+    const nb = new Int32Array(4), q = [];
+    for (let i = 0; i < total; i++) {
+      const p = pix[i], lab = labels[p], k = nb4(p, w, h, !!o.wrap, nb);
+      for (let j = 0; j < k; j++) if (labels[nb[j]] !== lab) { dist[i] = 1; q.push(i); break; }
+    }
+    for (let hd = 0; hd < q.length; hd++) {
+      const i = q[hd], p = pix[i], k = nb4(p, w, h, !!o.wrap, nb);
+      for (let j = 0; j < k; j++) {
+        const r = nb[j], m = sidx[r];
+        if (m >= 0 && !dist[m] && labels[r] === labels[p]) { dist[m] = Math.min(255, dist[i] + 1); q.push(m); }
+      }
+    }
+    const fe = Math.max(0, o.feather), tint = o.tint;
+    for (const L of det.lights) {
+      const I = L.value, c = L.measuredColor || L.color.map(v => 1 + (v - 1) * tint);
+      for (let i = L.start; i < L.end; i++) {
+        const d = dist[i] || 255, p = pix[i] * 4;
+        let t = fe > 0 ? Math.min(1, Math.max(0, (d - 0.5) / fe)) : 1; t = t * t * (3 - 2 * t);
+        for (let ch = 0; ch < 3; ch++) sv[i * 3 + ch] = S2L[data[p + ch]] * (1 - t) + c[ch] * I * t;
+      }
+    }
+    return { sidx, sv };
+  }
+
+  // linear RGB for pixel p
+  function getLin(img, hdr, p, out) {
+    const i = hdr ? hdr.sidx[p] : -1;
+    if (i >= 0) { out[0] = hdr.sv[i * 3]; out[1] = hdr.sv[i * 3 + 1]; out[2] = hdr.sv[i * 3 + 2]; }
+    else { const j = p * 4, d = img.data; out[0] = S2L[d[j]]; out[1] = S2L[d[j + 1]]; out[2] = S2L[d[j + 2]]; }
+  }
+
+  // ---------- measure a light from a lit / shadowed patch of the same surface ----------
+  // Equirect direction for pixel centre (x, y); z is up.
+  function dirOf(x, y, w, h) {
+    const lon = (x + 0.5) / w * 2 * Math.PI, lat = Math.PI / 2 - (y + 0.5) / h * Math.PI, c = Math.cos(lat);
+    return [c * Math.cos(lon), c * Math.sin(lon), Math.sin(lat)];
+  }
+  // Average linear colour in a disc of radius r around (cx, cy).
+  function patch(img, hdr, cx, cy, r) {
+    const { w, h, data } = img, px = [0, 0, 0], sum = [0, 0, 0]; let n = 0, clipped = 0;
+    for (let y = Math.max(0, Math.round(cy - r)); y <= Math.min(h - 1, Math.round(cy + r)); y++)
+      for (let x = Math.round(cx - r); x <= Math.round(cx + r); x++) {
+        if ((x - cx) ** 2 + (y - cy) ** 2 > r * r) continue;
+        const xx = ((x % w) + w) % w, p = y * w + xx, j = p * 4;
+        if (Math.max(data[j], data[j + 1], data[j + 2]) >= 254) clipped++;
+        getLin(img, hdr, p, px); sum[0] += px[0]; sum[1] += px[1]; sum[2] += px[2]; n++;
+      }
+    return { rgb: sum.map(v => v / Math.max(1, n)), n, clipped };
+  }
+  /* Lit = rho/pi (Eamb + Edir), shadow = rho/pi Eamb, same albedo and normal.
+     So Edir = (lit - shadow) / shadow * Eamb, with Eamb integrated from the probe (minus this light).
+     The light's value is then spread over its pixels so its cos-weighted integral equals Edir. */
+  function measure(img, hdr, det, light, lit, shadow, o = {}) {
+    const { w, h } = img, labels = det.labels, r = o.radius || Math.max(3, w * 0.004);
+    const L = patch(img, hdr, lit[0], lit[1], r), S = patch(img, hdr, shadow[0], shadow[1], r);
+    const dw0 = (2 * Math.PI / w) * (Math.PI / h);
+    // light direction: solid-angle weighted mean of its pixel directions (robust across the seam)
+    let ld = [0, 0, 0];
+    for (let i = light.start; i < light.end; i++) {
+      const p = det.pix[i], x = p % w, y = (p - x) / w, d = dirOf(x, y, w, h), wt = Math.cos(Math.PI / 2 - (y + 0.5) / h * Math.PI);
+      ld[0] += d[0] * wt; ld[1] += d[1] * wt; ld[2] += d[2] * wt;
+    }
+    const ll = Math.hypot(...ld) || 1; ld = ld.map(v => v / ll);
+    const nrm = o.normal === 'light' ? ld : [0, 0, 1];
+    // ambient irradiance on the surface from everything except this light (subsampled for big images)
+    const step = Math.max(1, Math.floor(Math.sqrt(w * h / 2e6))), Eamb = [0, 0, 0], px = [0, 0, 0];
+    for (let y = Math.floor(step / 2); y < h; y += step) {
+      const lat = Math.PI / 2 - (y + 0.5) / h * Math.PI, dw = dw0 * Math.cos(lat) * step * step;
+      for (let x = Math.floor(step / 2); x < w; x += step) {
+        const d = dirOf(x, y, w, h), cs = nrm[0] * d[0] + nrm[1] * d[1] + nrm[2] * d[2];
+        if (cs <= 0) continue;
+        const p = y * w + x; if (labels[p] === light.id) continue;
+        getLin(img, null, p, px); // recorded values only: other lights count as 1.0, never their guessed strength
+        Eamb[0] += px[0] * cs * dw; Eamb[1] += px[1] * cs * dw; Eamb[2] += px[2] * cs * dw;
+      }
+    }
+    // the light's own cos-weighted solid angle, at full resolution
+    let K = 0, omega = 0;
+    for (let i = light.start; i < light.end; i++) {
+      const p = det.pix[i], x = p % w, y = (p - x) / w, d = dirOf(x, y, w, h);
+      const dw = dw0 * Math.cos(Math.PI / 2 - (y + 0.5) / h * Math.PI); omega += dw;
+      K += Math.max(0, nrm[0] * d[0] + nrm[1] * d[1] + nrm[2] * d[2]) * dw;
+    }
+    const ratio = [0, 1, 2].map(k => S.rgb[k] > 1e-6 ? Math.max(0, L.rgb[k] - S.rgb[k]) / S.rgb[k] : 0);
+    const Edir = ratio.map((v, k) => v * Eamb[k]);
+    const res = { lit: L, shadow: S, ratio, Eamb, Edir, K, omega, dir: ld, ok: false, error: null };
+    if (K <= 1e-9) { res.error = o.normal === 'light' ? 'The light has no area.' : 'The light is below the horizon, so it cannot light an upward-facing surface.'; return res; }
+    if (Math.max(...ratio) <= 0.05) { res.error = 'The lit spot is barely brighter than the shadow spot. Pick spots on the same surface, one in direct light.'; return res; }
+    const v = Edir.map(e => e / K), m = Math.max(...v);
+    res.value = m; res.color = v.map(e => e / m); res.ok = true;
+    return res;
+  }
+
+  // ---------- lens: EXIF, vanishing points, plate -> 360° probe ----------
+  // Focal length from JPEG EXIF. Returns {f35, fmm, model} (any may be missing) or null.
+  function exifFocal(u8) {
+    if (u8[0] !== 0xFF || u8[1] !== 0xD8) return null;
+    let o = 2;
+    while (o + 4 < u8.length && u8[o] === 0xFF) {
+      const mk = u8[o + 1], len = (u8[o + 2] << 8) | u8[o + 3];
+      if (mk === 0xE1 && String.fromCharCode(...u8.subarray(o + 4, o + 8)) === 'Exif') {
+        const t = o + 10, le = u8[t] === 0x49, dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+        const u16 = p => dv.getUint16(t + p, le), u32 = p => dv.getUint32(t + p, le);
+        const res = {};
+        const readIFD = (off, cb) => { const n = u16(off); for (let i = 0; i < n; i++) cb(off + 2 + i * 12); };
+        const str = e => { const n = u32(e + 4), p = n > 4 ? t + u32(e + 8) : t + e + 8; return new TextDecoder('latin1').decode(u8.subarray(p, p + n)).replace(/\0.*$/, '').trim(); };
+        let exifOff = 0;
+        try {
+          readIFD(u32(4), e => { const tag = u16(e); if (tag === 0x8769) exifOff = u32(e + 8); else if (tag === 0x0110) res.model = str(e); else if (tag === 0x010F) res.make = str(e); });
+          if (exifOff) readIFD(exifOff, e => {
+            const tag = u16(e);
+            const type = u16(e + 2);
+            if (tag === 0xA405) res.f35 = type === 4 ? u32(e + 8) : u16(e + 8);
+            else if (tag === 0x920A && (type === 5 || type === 10)) { const p = u32(e + 8); if (t + p + 8 <= u8.length) { const d = u32(p + 4); if (d) res.fmm = u32(p) / d; } }
+          });
+        } catch (err) { /* malformed EXIF: use what was read */ }
+        return (res.f35 || res.fmm) ? res : null;
+      }
+      if (mk === 0xDA) break;
+      o += 2 + len;
+    }
+    return null;
+  }
+  // Least-squares intersection of 2+ image lines, each [[x1,y1],[x2,y2]]. Returns [x,y] or null (parallel).
+  function vanishingPoint(lines) {
+    if (!lines || lines.length < 2) return null;
+    let a11 = 0, a12 = 0, a22 = 0, b1 = 0, b2 = 0;
+    for (const [[x1, y1], [x2, y2]] of lines) {
+      let a = y1 - y2, b = x2 - x1; const n = Math.hypot(a, b); if (n < 1e-9) continue;
+      a /= n; b /= n; const c = -(a * x1 + b * y1);
+      a11 += a * a; a12 += a * b; a22 += b * b; b1 -= a * c; b2 -= b * c;
+    }
+    const det = a11 * a22 - a12 * a12;
+    if (Math.abs(det) < 1e-10 * (a11 + a22) ** 2) return null;
+    return [(b1 * a22 - b2 * a12) / det, (a11 * b2 - a12 * b1) / det];
+  }
+  const norm3 = v => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
+  const cross3 = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  // World up in camera coords (x right, y down, z forward) from pitch (look up +) and roll, radians.
+  const upFrom = (pitch, roll) => [Math.sin(roll) * Math.cos(pitch), -Math.cos(roll) * Math.cos(pitch), Math.sin(pitch)];
+  /* Two vanishing points of orthogonal directions -> focal length (px), pitch, roll.
+     bVertical: set B runs vertically (walls, poles); otherwise A and B are both horizontal. */
+  function calibrate(vA, vB, w, h, bVertical) {
+    const cx = w / 2, cy = h / 2;
+    const f2 = -((vA[0] - cx) * (vB[0] - cx) + (vA[1] - cy) * (vB[1] - cy));
+    if (!(f2 > 0)) return { error: 'These two directions do not meet at a right angle in this view. Check the lines, or that the two sets really are perpendicular.' };
+    const f = Math.sqrt(f2);
+    const dA = norm3([vA[0] - cx, vA[1] - cy, f]), dB = norm3([vB[0] - cx, vB[1] - cy, f]);
+    let up = bVertical ? dB : norm3(cross3(dA, dB));
+    if (up[1] > 0) up = up.map(v => -v);
+    return { f, pitch: Math.asin(Math.max(-1, Math.min(1, up[2]))), roll: Math.atan2(up[0], -up[1]), error: null };
+  }
+  function lensInfo(f, w, h) {
+    return { f, hfov: 2 * Math.atan(w / 2 / f), vfov: 2 * Math.atan(h / 2 / f),
+      f35: 43.27 * f / Math.hypot(w, h), blenderMM: 36 * f / Math.max(w, h) };
+  }
+  // f (px) from a 35 mm-equivalent focal length (defined on the 43.27 mm diagonal)
+  const fFrom35 = (f35, w, h) => Math.hypot(w, h) * f35 / 43.27;
+
+  /* Place a rectilinear plate into an equirect probe (Blender's convention: image centre faces +X, z up).
+     Outside the frame is filled by spreading the frame's own colours (push-pull), leaving out clipped lights. */
+  function plateToPano(img, cam, o = {}) {
+    const { w, h, data } = img, f = cam.f, cx = w / 2, cy = h / 2;
+    const W = Math.max(1024, Math.min(o.maxW || 8192, Math.round(Math.PI * f) * 2)), H = W / 2;
+    const u = upFrom(cam.pitch, cam.roll);
+    const hf = norm3([-u[2] * u[0], -u[2] * u[1], 1 - u[2] * u[2]]), hr = cross3(hf, u);
+    const out = new Uint8ClampedArray(W * H * 4), inside = new Uint8Array(W * H);
+    for (let y = 0; y < H; y++) {
+      const lat = Math.PI / 2 - (y + 0.5) / H * Math.PI, cl = Math.cos(lat), sl = Math.sin(lat);
+      for (let x = 0; x < W; x++) {
+        const ph = 2 * Math.PI * (0.5 - (x + 0.5) / W), D = [cl * Math.cos(ph), cl * Math.sin(ph), sl];
+        const Dr = -D[1], Du = D[2], Df = D[0];
+        const c0 = Dr * hr[0] + Du * u[0] + Df * hf[0], c1 = Dr * hr[1] + Du * u[1] + Df * hf[1], c2 = Dr * hr[2] + Du * u[2] + Df * hf[2];
+        if (c2 <= 1e-6) continue;
+        const ix = cx + f * c0 / c2 - 0.5, iy = cy + f * c1 / c2 - 0.5;
+        if (ix < -0.5 || iy < -0.5 || ix > w - 0.5 || iy > h - 0.5) continue;
+        const p = y * W + x; inside[p] = 1;
+        sample(p, Math.max(0, Math.min(w - 1, ix)), Math.max(0, Math.min(h - 1, iy)));
+      }
+    }
+    // bilinear sample of the plate, in linear light
+    function sample(p, ix, iy) {
+      const x0 = Math.floor(ix), y0 = Math.floor(iy), x1 = Math.min(w - 1, x0 + 1), y1 = Math.min(h - 1, y0 + 1), fx = ix - x0, fy = iy - y0;
+      const q00 = (y0 * w + x0) * 4, q10 = (y0 * w + x1) * 4, q01 = (y1 * w + x0) * 4, q11 = (y1 * w + x1) * 4;
+      for (let k = 0; k < 3; k++) {
+        const v = (S2L[data[q00 + k]] * (1 - fx) + S2L[data[q10 + k]] * fx) * (1 - fy) + (S2L[data[q01 + k]] * (1 - fx) + S2L[data[q11 + k]] * fx) * fy;
+        out[p * 4 + k] = l2sExact(v);
+      }
+      out[p * 4 + 3] = 255;
+    }
+    // fill outside the frame
+    const LW = 256, LH = 128;
+    if (o.fill !== 'black') {
+      let lv = [{ w: LW, h: LH, c: new Float64Array(LW * LH * 3), n: new Float64Array(LW * LH) }];
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+        const p = y * W + x; if (!inside[p]) continue; const j = p * 4;
+        if (Math.max(out[j], out[j + 1], out[j + 2]) >= 250) continue;  // keep lights out of the fill
+        const q = Math.floor(y * LH / H) * LW + Math.floor(x * LW / W), wt = Math.cos(Math.PI / 2 - (y + 0.5) / H * Math.PI) + 1e-3;
+        for (let k = 0; k < 3; k++) lv[0].c[q * 3 + k] += S2L[out[j + k]] * wt; lv[0].n[q] += wt;
+      }
+      while (lv[lv.length - 1].w > 2) {   // push: halve until tiny
+        const a = lv[lv.length - 1], b = { w: a.w >> 1, h: Math.max(1, a.h >> 1) }; b.c = new Float64Array(b.w * b.h * 3); b.n = new Float64Array(b.w * b.h);
+        for (let y = 0; y < a.h; y++) for (let x = 0; x < a.w; x++) {
+          const q = Math.min(b.h - 1, y >> 1) * b.w + (x >> 1), s = y * a.w + x;
+          b.n[q] += a.n[s]; for (let k = 0; k < 3; k++) b.c[q * 3 + k] += a.c[s * 3 + k];
+        }
+        lv.push(b);
+      }
+      for (let i = lv.length - 1; i >= 0; i--) {   // pull: normalise, fill holes bilinearly from the coarser level
+        const a = lv[i], b = lv[i + 1];
+        for (let y = 0; y < a.h; y++) for (let x = 0; x < a.w; x++) {
+          const s = y * a.w + x;
+          if (a.n[s] > 1e-9) { for (let k = 0; k < 3; k++) a.c[s * 3 + k] /= a.n[s]; a.n[s] = 1; continue; }
+          if (!b) continue;
+          const gx = (x + 0.5) * b.w / a.w - 0.5, gy = Math.max(0, Math.min(b.h - 1, (y + 0.5) * b.h / a.h - 0.5));
+          const xf = Math.floor(gx), fx = gx - xf, y0 = Math.floor(gy), y1 = Math.min(b.h - 1, y0 + 1), fy = gy - y0;
+          const x0 = (xf + b.w) % b.w, x1 = (xf + 1) % b.w;
+          for (let k = 0; k < 3; k++) a.c[s * 3 + k] =
+            (b.c[(y0 * b.w + x0) * 3 + k] * (1 - fx) + b.c[(y0 * b.w + x1) * 3 + k] * fx) * (1 - fy) +
+            (b.c[(y1 * b.w + x0) * 3 + k] * (1 - fx) + b.c[(y1 * b.w + x1) * 3 + k] * fx) * fy;
+          a.n[s] = 1;
+        }
+      }
+      // soften: separable box blur, wraps horizontally
+      let F = lv[0].c;
+      const box = (src, horiz, r) => {
+        const dst = new Float64Array(src.length);
+        for (let y = 0; y < LH; y++) for (let x = 0; x < LW; x++) {
+          const acc = [0, 0, 0]; let n = 0;
+          for (let d = -r; d <= r; d++) {
+            let xx = x, yy = y;
+            if (horiz) xx = (x + d + LW) % LW; else { yy = y + d; if (yy < 0 || yy >= LH) continue; }
+            const q = (yy * LW + xx) * 3; acc[0] += src[q]; acc[1] += src[q + 1]; acc[2] += src[q + 2]; n++;
+          }
+          const q = (y * LW + x) * 3; dst[q] = acc[0] / n; dst[q + 1] = acc[1] / n; dst[q + 2] = acc[2] / n;
+        }
+        return dst;
+      };
+      for (let pass = 0; pass < 3; pass++) F = box(box(F, true, 10), false, 6);
+      for (let y = 0; y < H; y++) {
+        const gy = Math.max(0, Math.min(LH - 1.001, (y + 0.5) * LH / H - 0.5)), y0 = Math.floor(gy), fy = gy - y0;
+        for (let x = 0; x < W; x++) {
+          const p = y * W + x; if (inside[p]) continue;
+          const gx = (x + 0.5) * LW / W - 0.5, xf = Math.floor(gx), fx = gx - xf, x0 = (xf + LW) % LW, x1 = (xf + 1) % LW;
+          for (let k = 0; k < 3; k++) {
+            const v = (F[(y0 * LW + x0) * 3 + k] * (1 - fx) + F[(y0 * LW + x1) * 3 + k] * fx) * (1 - fy) + (F[((y0 + 1) * LW + x0) * 3 + k] * (1 - fx) + F[((y0 + 1) * LW + x1) * 3 + k] * fx) * fy;
+            out[p * 4 + k] = l2sExact(v);
+          }
+          out[p * 4 + 3] = 255;
+        }
+      }
+    } else for (let p = 0; p < W * H; p++) if (!inside[p]) out[p * 4 + 3] = 255;
+    return { w: W, h: H, data: out, coverage: inside.reduce((a, b) => a + b, 0) / (W * H) };
+  }
+
+  // ---------- depth of field ----------
+  // Blur at an edge near (x, y): returns {radius} = disc-blur radius in px (Blender bokeh is a disc), or {error}.
+  function edgeBlur(img, x, y, o = {}) {
+    const { w, h, data } = img, win = o.win || 10, base = o.base || 0;
+    const lum = (xx, yy) => {
+      xx = Math.max(0, Math.min(w - 1.001, xx)); yy = Math.max(0, Math.min(h - 1.001, yy));
+      const x0 = Math.floor(xx), y0 = Math.floor(yy), fx = xx - x0, fy = yy - y0;
+      const L = (a, b) => { const j = (b * w + a) * 4; return 0.2126 * S2L[data[j]] + 0.7152 * S2L[data[j + 1]] + 0.0722 * S2L[data[j + 2]]; };
+      return (L(x0, y0) * (1 - fx) + L(x0 + 1, y0) * fx) * (1 - fy) + (L(x0, y0 + 1) * (1 - fx) + L(x0 + 1, y0 + 1) * fx) * fy;
+    };
+    // strongest edge near the tap, on a lightly smoothed gradient
+    let best = 0, bx = x, by = y, gx0 = 0, gy0 = 0;
+    for (let yy = Math.round(y - win); yy <= Math.round(y + win); yy++) for (let xx = Math.round(x - win); xx <= Math.round(x + win); xx++) {
+      if (xx < 2 || yy < 2 || xx > w - 3 || yy > h - 3) continue;
+      const gx = lum(xx + 2, yy) - lum(xx - 2, yy), gy = lum(xx, yy + 2) - lum(xx, yy - 2), m = gx * gx + gy * gy;
+      if (m > best) { best = m; bx = xx; by = yy; gx0 = gx; gy0 = gy; }
+    }
+    if (best < 1e-6) return { error: 'No edge found here. Tap right on a contrasty edge.' };
+    // edge normal from the structure tensor around the strongest point (steadier than one gradient)
+    let sxx = 0, sxy = 0, syy = 0;
+    for (let yy = by - 4; yy <= by + 4; yy++) for (let xx = bx - 4; xx <= bx + 4; xx++) {
+      const gx = lum(xx + 1, yy) - lum(xx - 1, yy), gy = lum(xx, yy + 1) - lum(xx, yy - 1);
+      sxx += gx * gx; sxy += gx * gy; syy += gy * gy;
+    }
+    const ang = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+    let nx = Math.cos(ang), ny = Math.sin(ang);
+    if (nx * gx0 + ny * gy0 < 0) { nx = -nx; ny = -ny; }
+    const tx = -ny, ty = nx;
+    // profile across the edge, averaged over a short stretch along it
+    // keep the profile inside the frame: clamped samples would fake a plateau
+    const room = Math.min(nx > 1e-3 ? (w - 1 - bx) / nx : nx < -1e-3 ? bx / -nx : 1e9, nx > 1e-3 ? bx / nx : nx < -1e-3 ? (w - 1 - bx) / -nx : 1e9,
+      ny > 1e-3 ? (h - 1 - by) / ny : ny < -1e-3 ? by / -ny : 1e9, ny > 1e-3 ? by / ny : ny < -1e-3 ? (h - 1 - by) / -ny : 1e9) - 4;
+    if (room < 10) return { error: 'Too close to the edge of the frame. Pick an edge further in.' };
+    const L = Math.min(room, Math.max(12, o.reach || 40)), step = 0.25, n = Math.round(2 * L / step) + 1, prof = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      const t = -L + i * step; let acc = 0, c = 0;
+      for (let k = -3; k <= 3; k++) { acc += lum(bx + nx * t + tx * k, by + ny * t + ty * k); c++; }
+      prof[i] = acc / c;
+    }
+    // the edge centre is where the profile is steepest; plateaus are medians just beyond the transition
+    let mi = 0, md = 0;
+    for (let i = 1; i < n - 1; i++) { const d = prof[i + 1] - prof[i - 1]; if (d > md) { md = d; mi = i; } }
+    const med = a => { const b = Array.from(a).sort((p, q) => p - q); return b[b.length >> 1]; };
+    // find where the slope dies out on each side, then take the plateau beyond it
+    const thr = md * 0.05; let lo = mi, hi = mi;
+    while (lo > 1 && prof[lo] - prof[lo - 2] > thr) lo--;
+    while (hi < n - 2 && prof[hi + 2] - prof[hi] > thr) hi++;
+    const pad = Math.round(3 / step);
+    const vLo = med(prof.subarray(Math.max(0, lo - pad), Math.max(1, lo))), vHi = med(prof.subarray(Math.min(n - 1, hi + 1), Math.min(n, hi + 1 + pad)));
+    const contrast = vHi - vLo;
+    if (!(contrast > 0.01)) return { error: 'The edge is too faint to measure.' };
+    const cross = frac => { const v = vLo + frac * contrast; for (let i = lo; i < hi; i++) if (prof[i] <= v && prof[i + 1] > v) return i + (v - prof[i]) / (prof[i + 1] - prof[i] || 1e-9); return null; };
+    const a = cross(0.1), b = cross(0.9);
+    if (a == null || b == null) return { error: 'Could not trace the edge profile.' };
+    const width = (b - a) * step;                          // 10–90 % rise in px
+    // disc of radius R gives a 10–90 % width of 1.375 R; remove the image's own softness in quadrature
+    const radius = Math.sqrt(Math.max(0, width * width - base * base)) / 1.375;
+    return { radius, width, contrast, x: bx, y: by, reachHit: lo <= 2 || hi >= n - 3 };
+  }
+  // Distance along the view axis to the ground for pixel (x, y). cam: {f, pitch, roll, height}. null above the horizon.
+  function groundDepth(x, y, w, h, cam) {
+    const u = upFrom(cam.pitch, cam.roll), c = [(x - w / 2) / cam.f, (y - h / 2) / cam.f, 1];
+    const du = c[0] * u[0] + c[1] * u[1] + c[2] * u[2];
+    return du < -1e-4 ? cam.height / -du : null;
+  }
+  /* Fit focus distance s, aperture diameter A (metres) and the image's own softness b (px) to samples
+     {d (m), width (px, 10-90 % edge rise)}:  width^2 = b^2 + (1.375 R)^2,  blur diameter 2R = A f |1/s - 1/d|.
+     With fewer than 3 samples b is fixed at 1 px. Returns {s, A, base, rms (px of radius)} or null. */
+  function dofFitOnce(samples, f) {
+    const S = samples.filter(p => p.d > 0 && isFinite(p.width));
+    if (S.length < 2) return null;
+    const bases = S.length >= 3 ? Array.from({ length: 31 }, (_, i) => i * 0.1) : [1.0];
+    const minW = Math.min(...S.map(p => p.width));
+    let best = null;
+    for (const b of bases) {
+      if (b > minW + 0.05) break;
+      const R = S.map(p => Math.sqrt(Math.max(0, p.width * p.width - b * b)) / 1.375);
+      for (let i = 0; i <= 600; i++) {
+        const s = 0.1 * Math.pow(10, i / 150);
+        let num = 0, den = 0;
+        S.forEach((p, j) => { const k = f * Math.abs(1 / s - 1 / p.d); num += k * 2 * R[j]; den += k * k; });
+        if (den <= 0) continue;
+        const A = Math.max(0, num / den); let err = 0;
+        S.forEach((p, j) => { const r = 2 * R[j] - A * f * Math.abs(1 / s - 1 / p.d); err += r * r; });
+        if (!best || err < best.err - 1e-12) best = { s, A, base: b, err };
+      }
+    }
+    if (!best || !(best.A > 0)) return null;
+    return { s: best.s, A: best.A, base: best.base, rms: Math.sqrt(best.err / S.length) / 2 };
+  }
+  // Fit, then drop samples that disagree strongly with the rest (bad taps) and fit again.
+  function dofFit(samples, f) {
+    const S = samples.filter(p => p.d > 0 && isFinite(p.width));
+    let fit = dofFitOnce(S, f);
+    if (!fit || S.length < 5) return fit && Object.assign(fit, { used: S.length, dropped: [] });
+    const res = S.map(p => Math.abs(2 * Math.sqrt(Math.max(0, p.width ** 2 - fit.base ** 2)) / 1.375 - fit.A * f * Math.abs(1 / fit.s - 1 / p.d)));
+    const med = res.slice().sort((a, b) => a - b)[res.length >> 1] || 0;
+    const keep = S.filter((p, i) => res[i] <= Math.max(0.6, 3 * med)), dropped = S.filter((p, i) => res[i] > Math.max(0.6, 3 * med));
+    if (dropped.length && keep.length >= 3) fit = dofFitOnce(keep, f) || fit;
+    return Object.assign(fit, { used: dropped.length && keep.length >= 3 ? keep.length : S.length, dropped });
+  }
+
+  // ---------- bytes helpers ----------
+  async function deflate(u8) {
+    const s = new Blob([u8]).stream().pipeThrough(new CompressionStream('deflate'));
+    return new Uint8Array(await new Response(s).arrayBuffer());
+  }
+  async function inflate(u8) {
+    const s = new Blob([u8]).stream().pipeThrough(new DecompressionStream('deflate'));
+    return new Uint8Array(await new Response(s).arrayBuffer());
+  }
+  const CRC = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; CRC[n] = c >>> 0; }
+  function crc32(u8, crc = 0) { crc = ~crc >>> 0; for (let i = 0; i < u8.length; i++) crc = CRC[(crc ^ u8[i]) & 255] ^ (crc >>> 8); return (~crc) >>> 0; }
+  function concat(parts) {
+    let len = 0; for (const p of parts) len += p.length;
+    const out = new Uint8Array(len); let o = 0; for (const p of parts) { out.set(p, o); o += p.length; } return out;
+  }
+  const ascii = s => new TextEncoder().encode(s);
+
+  // ---------- hybrid PNG ----------
+  function hybridRGBA(img, hdr, range = DEFAULT_RANGE) {
+    const { w, h, data } = img, n = w * h, out = new Uint8Array(n * 4), lnR = Math.log(range);
+    for (let p = 0; p < n; p++) {
+      const j = p * 4, i = hdr ? hdr.sidx[p] : -1;
+      if (i < 0) { out[j] = data[j]; out[j + 1] = data[j + 1]; out[j + 2] = data[j + 2]; out[j + 3] = 255; continue; }
+      const r = hdr.sv[i * 3], g = hdr.sv[i * 3 + 1], b = hdr.sv[i * 3 + 2], m = Math.max(r, g, b);
+      if (m <= 1) { out[j] = l2sExact(r); out[j + 1] = l2sExact(g); out[j + 2] = l2sExact(b); out[j + 3] = 255; continue; }
+      const q = Math.min(255, Math.max(1, Math.round(255 * Math.log(m) / lnR)));
+      out[j] = l2sExact(r / m); out[j + 1] = l2sExact(g / m); out[j + 2] = l2sExact(b / m); out[j + 3] = 255 - q;
+    }
+    return out;
+  }
+  function pngChunk(type, body) {
+    const t = ascii(type), len = new Uint8Array(4), crc = new Uint8Array(4);
+    new DataView(len.buffer).setUint32(0, body.length);
+    new DataView(crc.buffer).setUint32(0, crc32(body, crc32(t)));
+    return concat([len, t, body, crc]);
+  }
+  async function encodePNG(w, h, rgba, text) {
+    const stride = w * 4, raw = new Uint8Array(h * (stride + 1));
+    for (let y = 0; y < h; y++) {
+      const o = y * (stride + 1), s = y * stride; raw[o] = 1;
+      for (let x = 0; x < stride; x++) raw[o + 1 + x] = (rgba[s + x] - (x >= 4 ? rgba[s + x - 4] : 0)) & 255;
+    }
+    const ihdr = new Uint8Array(13), dv = new DataView(ihdr.buffer);
+    dv.setUint32(0, w); dv.setUint32(4, h); ihdr[8] = 8; ihdr[9] = 6;
+    const parts = [new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]), pngChunk('IHDR', ihdr)];
+    for (const [k, v] of Object.entries(text || {})) parts.push(pngChunk('tEXt', concat([ascii(k), new Uint8Array([0]), ascii(v)])));
+    parts.push(pngChunk('IDAT', await deflate(raw)), pngChunk('IEND', new Uint8Array(0)));
+    return concat(parts);
+  }
+  // Returns {w,h,rgba,text} for 8-bit RGBA non-interlaced PNGs, or null for anything else.
+  async function decodePNG(u8) {
+    const sig = [137, 80, 78, 71, 13, 10, 26, 10];
+    for (let i = 0; i < 8; i++) if (u8[i] !== sig[i]) return null;
+    const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+    let o = 8, w, h, depth, ctype, inter; const idat = [], text = {};
+    while (o + 8 <= u8.length) {
+      const len = dv.getUint32(o), type = String.fromCharCode(...u8.subarray(o + 4, o + 8)), body = u8.subarray(o + 8, o + 8 + len);
+      if (type === 'IHDR') { const b = new DataView(body.buffer, body.byteOffset, 13); w = b.getUint32(0); h = b.getUint32(4); depth = body[8]; ctype = body[9]; inter = body[12]; }
+      else if (type === 'IDAT') idat.push(body);
+      else if (type === 'tEXt') { const z = body.indexOf(0); if (z > 0) text[new TextDecoder('latin1').decode(body.subarray(0, z))] = new TextDecoder('latin1').decode(body.subarray(z + 1)); }
+      else if (type === 'IEND') break;
+      o += 12 + len;
+    }
+    if (depth !== 8 || ctype !== 6 || inter !== 0) return { w, h, text, rgba: null };
+    const raw = await inflate(concat(idat)), stride = w * 4, out = new Uint8Array(h * stride);
+    for (let y = 0; y < h; y++) {
+      const ft = raw[y * (stride + 1)], src = y * (stride + 1) + 1, dst = y * stride;
+      for (let x = 0; x < stride; x++) {
+        const a = x >= 4 ? out[dst + x - 4] : 0, b = y ? out[dst - stride + x] : 0, c = (x >= 4 && y) ? out[dst - stride + x - 4] : 0;
+        let v = raw[src + x];
+        if (ft === 1) v += a; else if (ft === 2) v += b; else if (ft === 3) v += (a + b) >> 1;
+        else if (ft === 4) { const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c); v += pa <= pb && pa <= pc ? a : pb <= pc ? b : c; }
+        out[dst + x] = v & 255;
+      }
+    }
+    return { w, h, text, rgba: out };
+  }
+  // Hybrid RGBA -> {img (opaque bytes for display), hdr (sparse)}
+  function fromHybrid(w, h, rgba, range = DEFAULT_RANGE) {
+    const n = w * h, lnR = Math.log(range), data = new Uint8ClampedArray(n * 4), sidx = new Int32Array(n).fill(-1), vals = [];
+    for (let p = 0; p < n; p++) {
+      const j = p * 4, a = rgba[j + 3];
+      data[j] = rgba[j]; data[j + 1] = rgba[j + 1]; data[j + 2] = rgba[j + 2]; data[j + 3] = 255;
+      if (a < 255) {
+        const L = Math.exp((255 - a) / 255 * lnR);
+        sidx[p] = vals.length / 3; vals.push(S2L[rgba[j]] * L, S2L[rgba[j + 1]] * L, S2L[rgba[j + 2]] * L);
+        // display bytes: clip like a camera would
+        data[j] = l2s(S2L[rgba[j]] * L); data[j + 1] = l2s(S2L[rgba[j + 1]] * L); data[j + 2] = l2s(S2L[rgba[j + 2]] * L);
+      }
+    }
+    return { img: { w, h, data }, hdr: { sidx, sv: Float32Array.from(vals) } };
+  }
+
+  // ---------- OpenEXR: scanline, FLOAT RGB, ZIP (16 lines) ----------
+  async function encodeEXR(img, hdr, onProgress) {
+    const { w, h } = img, parts = [];
+    const hb = []; const u8 = a => hb.push(...a);
+    const i32 = v => { const b = new Uint8Array(4); new DataView(b.buffer).setInt32(0, v, true); return b; };
+    const f32 = v => { const b = new Uint8Array(4); new DataView(b.buffer).setFloat32(0, v, true); return b; };
+    const z = s => [...ascii(s), 0];
+    const attr = (name, type, body) => { u8(z(name)); u8(z(type)); u8(i32(body.length)); u8(body); };
+    u8([0x76, 0x2f, 0x31, 0x01]); u8(i32(2));
+    const ch = [];
+    for (const c of ['B', 'G', 'R']) ch.push(...z(c), ...i32(2), 0, 0, 0, 0, ...i32(1), ...i32(1));
+    ch.push(0);
+    attr('channels', 'chlist', ch);
+    attr('compression', 'compression', [3]);
+    const box = [...i32(0), ...i32(0), ...i32(w - 1), ...i32(h - 1)];
+    attr('dataWindow', 'box2i', box);
+    attr('displayWindow', 'box2i', box);
+    attr('lineOrder', 'lineOrder', [0]);
+    attr('pixelAspectRatio', 'float', [...f32(1)]);
+    attr('screenWindowCenter', 'v2f', [...f32(0), ...f32(0)]);
+    attr('screenWindowWidth', 'float', [...f32(1)]);
+    u8([0]);
+    const header = new Uint8Array(hb), nCh = Math.ceil(h / 16);
+    const table = new Uint8Array(8 * nCh), tdv = new DataView(table.buffer);
+    let offset = header.length + table.length; const px = [0, 0, 0];
+    for (let c = 0; c < nCh; c++) {
+      const y0 = c * 16, lines = Math.min(16, h - y0), raw = new Uint8Array(lines * w * 12), dv = new DataView(raw.buffer);
+      let o = 0;
+      for (let y = y0; y < y0 + lines; y++) {
+        const base = o;
+        for (let x = 0; x < w; x++) {
+          getLin(img, hdr, y * w + x, px);
+          dv.setFloat32(base + x * 4, px[2], true);
+          dv.setFloat32(base + w * 4 + x * 4, px[1], true);
+          dv.setFloat32(base + w * 8 + x * 4, px[0], true);
+        }
+        o += w * 12;
+      }
+      // OpenEXR zip preprocessing: split even/odd bytes, then delta predictor
+      const t = new Uint8Array(raw.length), half = (raw.length + 1) >> 1;
+      for (let i = 0, a = 0, b = half; i < raw.length;) { t[a++] = raw[i++]; if (i < raw.length) t[b++] = raw[i++]; }
+      for (let i = t.length - 1; i > 0; i--) t[i] = (t[i] - t[i - 1] + 128 + 256) & 255;
+      const comp = await deflate(t), data = comp.length < raw.length ? comp : raw;
+      const head = new Uint8Array(8), hd = new DataView(head.buffer);
+      hd.setInt32(0, y0, true); hd.setInt32(4, data.length, true);
+      tdv.setBigUint64(c * 8, BigInt(offset), true);
+      parts.push(head, data); offset += 8 + data.length;
+      if (onProgress && c % 8 === 0) onProgress(c / nCh);
+    }
+    return concat([header, table, ...parts]);
+  }
+
+  // ---------- Radiance .hdr (flat RGBE) ----------
+  function encodeHDR(img, hdr) {
+    const { w, h } = img, head = ascii(`#?RADIANCE\n# hybrid-hdr\nFORMAT=32-bit_rle_rgbe\n\n-Y ${h} +X ${w}\n`);
+    const out = new Uint8Array(head.length + w * h * 4); out.set(head); const px = [0, 0, 0];
+    for (let p = 0, o = head.length; p < w * h; p++, o += 4) {
+      getLin(img, hdr, p, px);
+      const v = Math.max(px[0], px[1], px[2]);
+      if (v < 1e-32) continue;
+      let e = Math.floor(Math.log2(v)) + 1; if (v / Math.pow(2, e) >= 1) e++;
+      const s = 256 / Math.pow(2, e);
+      out[o] = Math.min(255, px[0] * s); out[o + 1] = Math.min(255, px[1] * s); out[o + 2] = Math.min(255, px[2] * s); out[o + 3] = e + 128;
+    }
+    return out;
+  }
+
+  // ---------- zip (store) ----------
+  function zipStore(name, data) {
+    const nm = ascii(name), crc = crc32(data);
+    const lh = new Uint8Array(30), l = new DataView(lh.buffer);
+    l.setUint32(0, 0x04034b50, true); l.setUint16(4, 20, true); l.setUint16(12, 0x21, true);
+    l.setUint32(14, crc, true); l.setUint32(18, data.length, true); l.setUint32(22, data.length, true); l.setUint16(26, nm.length, true);
+    const ch = new Uint8Array(46), c = new DataView(ch.buffer);
+    c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(14, 0x21, true);
+    c.setUint32(16, crc, true); c.setUint32(20, data.length, true); c.setUint32(24, data.length, true); c.setUint16(28, nm.length, true);
+    const cdOff = 30 + nm.length + data.length, cdSize = 46 + nm.length;
+    const eo = new Uint8Array(22), e = new DataView(eo.buffer);
+    e.setUint32(0, 0x06054b50, true); e.setUint16(8, 1, true); e.setUint16(10, 1, true); e.setUint32(12, cdSize, true); e.setUint32(16, cdOff, true);
+    return concat([lh, nm, data, ch, nm, eo]);
+  }
+
+  return { S2L, l2s, l2sExact, DEFAULT_RANGE, detect, measure, dirOf, exifFocal, vanishingPoint, calibrate, edgeBlur, groundDepth, dofFit, lensInfo, fFrom35, upFrom, plateToPano, assign, build, getLin, hybridRGBA, encodePNG, decodePNG, fromHybrid, encodeEXR, encodeHDR, zipStore, crc32 };
+})();
+if (typeof module !== 'undefined') module.exports = HH;
+</script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const PRESETS = [['Indoor lamps', 4, 60], ['Overcast sky', 2, 40], ['Studio softboxes', 3, 25], ['Sun and sky', 8, 50000]];
+const S = { img: null, det: null, hdr: null, name: 'probe', hybrid: false, mode: 'result', sel: 0, map: null, pw: 0, ph: 0, pick: null, lit: null, shadow: null, meas: null, plate: null, lens: { A: [], B: [], draw: null, pend: null, exif: null, dof: [], dofPick: false } };
+const view = $('view'), ctx = view.getContext('2d'), marks = $('marks');
+let dl; // downloads namespace, if the host offers one
+
+// ---------- sample scene (linear light, clipped like a camera) ----------
+function sampleScene() {
+  const W = 1024, H = 512, d = new Uint8ClampedArray(W * H * 4);
+  // ground: albedo rho, lit by sky (Esky) plus sun (Esun), with a cast shadow that only sees the sky
+  const rho = [.07, .06, .05], Esky = [1.2, 1.5, 2.4], Esun = [29, 27.5, 24.6];
+  const GLIT = rho.map((r, k) => r / Math.PI * (Esky[k] + Esun[k])), GSH = rho.map((r, k) => r / Math.PI * Esky[k]);
+  const lights = [[300, 120, 10, [1, .95, .85], 5000, 18], [700, 380, 5, [1, .55, .2], 60, 6], [150, 330, 4, [.85, .9, 1], 25, 5]];
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const t = y / H; let c = y > H * .55 ? ((x > 380 && x < 520 && y > H * .62) ? GSH : GLIT) : [.25 + .3 * t, .4 + .25 * t, .8 - .2 * t];
+    c = c.slice();
+    for (const [cx, cy, r, col, I, b] of lights) {
+      const dd = Math.hypot(x - cx, y - cy), v = (dd < r ? I : 0) + Math.min(I * .02, 1.2 + I * .0004) * Math.exp(-Math.max(dd - r, 0) / b);
+      for (let k = 0; k < 3; k++) c[k] += v * col[k];
+    }
+    if (x > 820 && x < 940 && y > 150 && y < 260) { c[0] += 2.4; c[1] += 2.7; c[2] += 3; }
+    const j = (y * W + x) * 4;
+    for (let k = 0; k < 3; k++) d[j + k] = HH.l2sExact(c[k]);
+    d[j + 3] = 255;
+  }
+  return { w: W, h: H, data: d };
+}
+
+// ---------- loading ----------
+const busy = on => $('busy').classList.toggle('on', on);
+const later = fn => new Promise(r => setTimeout(() => r(fn()), 30));
+async function loadFile(f) {
+  busy(true);
+  try {
+    S.name = f.name.replace(/\.[^.]+$/, '') || 'probe';
+    const buf = new Uint8Array(await f.arrayBuffer());
+    const png = await HH.decodePNG(buf);
+    if (png && png.rgba && png.text.HybridHDR) {
+      const m = /range=([\d.]+)/.exec(png.text.HybridHDR), range = m ? +m[1] : HH.DEFAULT_RANGE;
+      const r = HH.fromHybrid(png.w, png.h, png.rgba, range);
+      S.img = r.img; S.hdr = r.hdr; S.det = null; S.hybrid = true;
+      $('srcNote').textContent = `${f.name}: hybrid HDR file (${png.w}×${png.h}), decoded. Export converts it to EXR or .hdr.`;
+      S.plate = null; setupPreview(); renderLights(); render(); setEnabled(); lensUI(); return;
+    }
+    S.plate = null; S.lens = { A: [], B: [], draw: null, pend: null, exif: HH.exifFocal(buf), dof: [], dofPick: false };
+    const bmp = await createImageBitmap(new Blob([buf]));
+    let w = bmp.width, h = bmp.height, scaled = false;
+    if (w > 8192) { h = Math.round(h * 8192 / w); w = 8192; scaled = true; }
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    const cx = c.getContext('2d', { willReadFrequently: true }); cx.drawImage(bmp, 0, 0, w, h);
+    S.img = { w, h, data: cx.getImageData(0, 0, w, h).data }; S.hybrid = false;
+    $('srcNote').textContent = `${f.name}: ${w}×${h}` + (scaled ? ' (scaled down to 8192 wide)' : '') + '.';
+    await fresh();
+  } catch (e) { $('srcNote').textContent = 'Could not read that image: ' + e.message; }
+  finally { busy(false); }
+}
+async function fresh() {
+  const { w, h } = S.img;
+  $('wrap').checked = Math.abs(w / h - 2) < 0.05;
+  const ma = Math.max(4, Math.round(w * h * 2e-5));
+  $('minArea').max = Math.max(2000, ma * 4); $('minArea').value = ma;
+  S.sel = 0; syncLabels(); setupPreview(); lensInit();
+  await detect(true);
+}
+
+// ---------- pipeline ----------
+const opts = () => ({ threshold: +$('thr').value, minArea: +$('minArea').value, wrap: $('wrap').checked, maxLights: 64, feather: +$('feather').value, tint: +$('tint').value });
+async function detect(ask) {
+  if (!S.img || S.hybrid) return;
+  busy(true);
+  await later(() => { S.det = HH.detect(S.img, opts()); });
+  S.lit = S.shadow = S.meas = null; S.pick = null;
+  await rebuild();
+  busy(false);
+  if (ask && S.det.lights.length) openAsk();
+}
+async function rebuild() {
+  if (!S.det) return;
+  const lo = Math.max(1, +$('min').value || 1), hi = Math.max(lo, +$('max').value || lo);
+  HH.assign(S.det.lights, lo, hi, $('rank').value);
+  await later(() => { S.hdr = HH.build(S.img, S.det, opts()); });
+  renderLights(); render(); setEnabled(); measUI();
+}
+
+// ---------- preview ----------
+function setupPreview() {
+  const { w, h } = S.img, pw = Math.min(w, 1600), ph = Math.max(1, Math.round(h * pw / w));
+  view.width = pw; view.height = ph; S.pw = pw; S.ph = ph;
+  const map = new Int32Array(pw * ph);
+  for (let y = 0; y < ph; y++) { const sy = Math.min(h - 1, Math.floor((y + .5) * h / ph)); for (let x = 0; x < pw; x++) map[y * pw + x] = sy * w + Math.min(w - 1, Math.floor((x + .5) * w / pw)); }
+  S.map = map;
+}
+const HEAT = [[43, 108, 255], [0, 194, 168], [255, 210, 31], [255, 90, 31], [255, 255, 255]];
+function heat(t) { t = Math.max(0, Math.min(1, t)) * 4; const i = Math.min(3, Math.floor(t)), f = t - i, a = HEAT[i], b = HEAT[i + 1]; return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f]; }
+function render() {
+  if (!S.img) return;
+  const ev = +$('ev').value, k = Math.pow(2, ev), out = ctx.createImageData(S.pw, S.ph), o = out.data, px = [0, 0, 0];
+  const lnR = Math.log(HH.DEFAULT_RANGE), hdr = S.mode === 'original' ? null : S.hdr;
+  let over = 0;
+  for (let i = 0; i < S.map.length; i++) {
+    HH.getLin(S.img, hdr, S.map[i], px); const j = i * 4;
+    if (S.mode === 'heat') {
+      const m = Math.max(px[0], px[1], px[2]);
+      if (m > 1) { const c = heat(Math.log(m) / lnR); o[j] = c[0]; o[j + 1] = c[1]; o[j + 2] = c[2]; over++; }
+      else { const g = HH.l2s((.2126 * px[0] + .7152 * px[1] + .0722 * px[2]) * .3); o[j] = o[j + 1] = o[j + 2] = g; }
+    } else { o[j] = HH.l2s(px[0] * k); o[j + 1] = HH.l2s(px[1] * k); o[j + 2] = HH.l2s(px[2] * k); }
+    o[j + 3] = 255;
+  }
+  ctx.putImageData(out, 0, 0);
+  drawMarks(); stats();
+}
+function drawMarks() {
+  const r = view.getBoundingClientRect(), st = $('stage').getBoundingClientRect();
+  marks.style.left = (r.left - st.left) + 'px'; marks.style.top = (r.top - st.top) + 'px';
+  marks.setAttribute('width', r.width); marks.setAttribute('height', r.height);
+  if (!S.img || !r.width) { marks.innerHTML = ''; return; }
+  const sx = r.width / S.img.w;
+  let lensSvg = '';
+  if (!S.plate) {
+    const seg = (l, col) => `<line x1="${l[0][0] * sx}" y1="${l[0][1] * sx}" x2="${l[1][0] * sx}" y2="${l[1][1] * sx}" stroke="${col}" stroke-width="2.5" stroke-linecap="round"/>`;
+    lensSvg = S.lens.A.map(l => seg(l, '#ffd21f')).join('') + S.lens.B.map(l => seg(l, '#5ad1ff')).join('');
+    lensSvg += S.lens.dof.map((p, i) => `<circle cx="${p.x * sx}" cy="${p.y * sx}" r="6" fill="none" stroke="#ff5a36" stroke-width="2"/><text x="${p.x * sx + 9}" y="${p.y * sx + 4}" font-size="12" font-weight="600" fill="#fff" stroke="#000" stroke-width="3" paint-order="stroke" font-family="Inter,sans-serif">${i + 1}</text>`).join('');
+    if (S.lens.pend) lensSvg += `<circle cx="${S.lens.pend[0] * sx}" cy="${S.lens.pend[1] * sx}" r="5" fill="${S.lens.draw === 'A' ? '#ffd21f' : '#5ad1ff'}"/>`;
+  }
+  if (!S.det) { marks.innerHTML = lensSvg; return; }
+  const pr = Math.max(3, S.img.w * 0.004) * sx;
+  const patchMark = (p, t, col) => p ? `<circle cx="${p[0] * sx}" cy="${p[1] * sx}" r="${Math.max(6, pr)}" fill="none" stroke="${col}" stroke-width="2"/><text x="${p[0] * sx}" y="${p[1] * sx - Math.max(6, pr) - 4}" text-anchor="middle" font-size="12" font-weight="600" fill="${col}" stroke="#000" stroke-width="3" paint-order="stroke" font-family="Inter,sans-serif">${t}</text>` : '';
+  marks.innerHTML = lensSvg + patchMark(S.lit, 'lit', '#ffd21f') + patchMark(S.shadow, 'shadow', '#7fb6ff') + S.det.lights.map(l => {
+    const x = l.cx * sx, y = l.cy * sx, rad = Math.max(9, (Math.sqrt(l.area / Math.PI) + l.glow) * sx + 4), sel = l.id === S.sel;
+    const lx = Math.min(r.width - 10, x + rad * .72 + 8), ly = Math.max(12, y - rad * .72 - 4);
+    return `<circle cx="${x}" cy="${y}" r="${rad}" fill="none" stroke="${sel ? '#ff5a36' : '#fff'}" stroke-width="${sel ? 2.5 : 1.5}" stroke-opacity=".9"/>` +
+      `<g><circle cx="${lx}" cy="${ly}" r="10" fill="${sel ? '#ff5a36' : '#000c'}"/><text x="${lx}" y="${ly + 4}" text-anchor="middle" font-size="11" font-weight="600" fill="#fff" font-family="Inter,sans-serif">${l.id}</text></g>`;
+  }).join('');
+}
+const fmt = v => v >= 1000 ? Math.round(v).toLocaleString() : v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2);
+function stats() {
+  const { w, h } = S.img, n = S.hdr ? S.hdr.sv.length / 3 : 0;
+  let peak = 1; if (S.hdr) for (let i = 0; i < S.hdr.sv.length; i++) if (S.hdr.sv[i] > peak) peak = S.hdr.sv[i];
+  const L = S.det ? S.det.lights.length : 0, more = S.det && S.det.dropped ? ` (${S.det.dropped} smaller ones skipped)` : '';
+  $('stat').textContent = S.hybrid ? `${w}×${h} · ${n.toLocaleString()} pixels above the 8-bit range · peak ×${fmt(peak)}`
+    : `${w}×${h} · ${L} light${L === 1 ? '' : 's'}${more} · ${n.toLocaleString()} rebuilt pixels · peak ×${fmt(peak)}`;
+}
+
+// ---------- lights list ----------
+const hex = c => '#' + c.map(v => HH.l2sExact(v).toString(16).padStart(2, '0')).join('');
+function renderLights() {
+  const box = $('lights');
+  if (S.hybrid) { box.innerHTML = '<p class="empty">This file already holds HDR values; there is nothing to detect.</p>'; return; }
+  if (!S.det || !S.det.lights.length) { box.innerHTML = '<p class="empty">No clipped lights found. Lower the clip threshold or the smallest-light size.</p>'; return; }
+  const t = +$('tint').value;
+  box.innerHTML = S.det.lights.map(l => `<div class="light${l.id === S.sel ? ' sel' : ''}" data-id="${l.id}">
+    <b>${l.id}</b><i class="sw" style="background:${hex(l.measuredColor || l.color.map(v => 1 + (v - 1) * t))}"></i>
+    <span><em>×${fmt(l.value)}</em>${l.measuredColor ? ' measured' : l.override != null ? ' set by you' : ' auto'}<br>${l.area.toLocaleString()} px · halo ${l.glow.toFixed(1)} px</span>
+    <input type="number" min="1" step="any" inputmode="decimal" aria-label="Strength of light ${l.id}" placeholder="${fmt(l.auto)}" value="${l.override != null ? l.override : ''}" class="${l.override != null ? 'man' : ''}">
+  </div>`).join('');
+}
+function select(id, focus) {
+  S.sel = id;
+  document.querySelectorAll('.light').forEach(el => el.classList.toggle('sel', +el.dataset.id === id));
+  drawMarks(); runMeasure();
+  const row = document.querySelector(`.light[data-id="${id}"]`);
+  if (row) { row.scrollIntoView({ block: 'nearest' }); if (focus) row.querySelector('input').focus(); }
+}
+
+// ---------- ask for strengths ----------
+function chips(box, apply) { box.innerHTML = PRESETS.map((p, i) => `<button type="button" data-i="${i}">${p[0]} ${p[1]}–${p[2].toLocaleString()}</button>`).join(''); box.onclick = e => { const b = e.target.closest('button'); if (b) apply(PRESETS[+b.dataset.i]); }; }
+function openAsk() {
+  const n = S.det.lights.length;
+  $('askTitle').textContent = `Found ${n} light${n === 1 ? '' : 's'}. How strong are they?`;
+  $('askMin').value = $('min').value; $('askMax').value = $('max').value;
+  $('ask').classList.add('on'); $('strCard').classList.add('want');
+}
+$('ask').addEventListener('submit', e => {
+  e.preventDefault();
+  $('min').value = $('askMin').value || 1; $('max').value = $('askMax').value || $('min').value;
+  $('ask').classList.remove('on'); $('strCard').classList.remove('want'); rebuild();
+});
+chips($('askChips'), p => { $('askMin').value = p[1]; $('askMax').value = p[2]; });
+chips($('chips'), p => { $('min').value = p[1]; $('max').value = p[2]; rebuild(); });
+
+// ---------- export ----------
+function setEnabled() { ['xPng', 'xExr', 'xHdr'].forEach(id => $(id).disabled = !S.img); document.querySelectorAll('#detCard input,#strCard input,#strCard select,#chips button').forEach(i => i.disabled = S.hybrid); if (S.hybrid) { $('ask').classList.remove('on'); $('strCard').classList.remove('want'); } }
+async function save(name, bytes) {
+  const ext = name.split('.').pop();
+  if (dl) {
+    let fname = name, data = bytes;
+    if (ext !== 'png') { data = HH.zipStore(name, bytes); fname = name + '.zip'; }
+    try { await dl.save({ filename: fname, data: new Blob([data]) }); $('xNote').textContent = `Saved ${fname}.` + (fname.endsWith('.zip') ? ' This viewer only saves common file types, so the file is inside a zip.' : ''); }
+    catch (e) { $('xNote').textContent = e.code === 'declined' ? 'Save cancelled.' : 'Could not save here (' + (e.code || e.message) + ').'; }
+    return;
+  }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([bytes])); a.download = name;
+  document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+async function exportAs(kind) {
+  if (!S.img) return; busy(true);
+  try {
+    if (kind === 'png') {
+      const rgba = HH.hybridRGBA(S.img, S.hdr, HH.DEFAULT_RANGE);
+      await save(S.name + '_hybrid.png', await HH.encodePNG(S.img.w, S.img.h, rgba, { HybridHDR: `v1;range=${HH.DEFAULT_RANGE};encoding=log;alpha255=ldr` }));
+    } else if (kind === 'exr') await save(S.name + '.exr', await HH.encodeEXR(S.img, S.hdr));
+    else await save(S.name + '.hdr', HH.encodeHDR(S.img, S.hdr));
+  } finally { busy(false); }
+}
+$('xPng').onclick = () => exportAs('png'); $('xExr').onclick = () => exportAs('exr'); $('xHdr').onclick = () => exportAs('hdr');
+
+// ---------- lens & framing ----------
+const D2R = Math.PI / 180, R2D = 180 / Math.PI;
+const looksPano = () => S.img && Math.abs(S.img.w / S.img.h - 2) < 0.05;
+function lensInit() {
+  if (S.plate) { lensUI(); return; }
+  const ex = S.lens.exif, { w, h } = S.img;
+  if (ex && ex.f35) $('hfov').value = +(2 * Math.atan(w / 2 / HH.fFrom35(ex.f35, w, h)) * R2D).toFixed(2);
+  if (S.lens.A.length >= 2 && S.lens.B.length >= 2) solveLens(); else { $('pitch').value = 0; $('roll').value = 0; }
+  lensUI(); lensReport(); dofUpdate();
+}
+function lensUI() {
+  const pano = looksPano() && !S.plate, ex = S.lens.exif;
+  $('lensNote').textContent = S.plate ? `Showing the frame placed in a 360° probe (${Math.round(S.plate.coverage * 100)}% of the sphere is real image, the rest is filled).`
+    : pano ? 'This image is already a 360° panorama, so no lens is needed.' : 'A normal photo or film frame. Estimate its lens, then place it in a 360° probe so lights get their real directions.';
+  $('lensBody').hidden = !!S.plate || pano || S.hybrid; $('backPlate').hidden = !S.plate;
+  $('exifLine').textContent = ex ? `EXIF: ${[ex.make, ex.model].filter(Boolean).join(' ')} ${ex.f35 ? ex.f35 + ' mm (35 mm equivalent), used below. Assumes the frame is not cropped.' : (ex.fmm ? ex.fmm.toFixed(1) + ' mm, but no sensor size, so it cannot set the FOV.' : '')}` : 'No lens data in the file (EXIF).';
+  const lab = (k, n) => S.lens.draw === k ? (S.lens.pend ? 'Tap the line end…' : 'Tap a line start…') : `Lines along ${k}${n ? ` (${n})` : ''}`;
+  $('drawA').textContent = lab('A', S.lens.A.length); $('drawB').textContent = lab('B', S.lens.B.length);
+  $('dofPick').textContent = S.lens.dofPick ? 'Tap an edge…' : 'Add blur sample'; $('dofPick').classList.toggle('go', S.lens.dofPick);
+  $('drawA').classList.toggle('go', S.lens.draw === 'A'); $('drawB').classList.toggle('go', S.lens.draw === 'B');
+}
+function solveLens() {
+  const vA = HH.vanishingPoint(S.lens.A), vB = HH.vanishingPoint(S.lens.B);
+  if (!vA || !vB) { lensReport(S.lens.A.length >= 2 && S.lens.B.length >= 2 ? 'One set of lines is parallel in the image, so its vanishing point is at infinity. Pick edges that visibly converge.' : null); return; }
+  const c = HH.calibrate(vA, vB, S.img.w, S.img.h, $('bVert').checked);
+  if (c.error) { lensReport(c.error); return; }
+  $('hfov').value = +(2 * Math.atan(S.img.w / 2 / c.f) * R2D).toFixed(2);
+  $('pitch').value = +(c.pitch * R2D).toFixed(2); $('roll').value = +(c.roll * R2D).toFixed(2);
+  lensReport(null, true); dofUpdate();
+}
+function lensReport(err, fromLines) {
+  if (!S.img || S.plate) return;
+  if (err) { $('lensOut').textContent = err; return; }
+  const { w, h } = S.img, hf = Math.min(170, Math.max(5, +$('hfov').value || 60)), f = w / 2 / Math.tan(hf * D2R / 2), L = HH.lensInfo(f, w, h);
+  $('lensOut').textContent = (fromLines ? 'From the lines: ' : '') + `focal ${Math.round(f)} px · vertical FOV ${(L.vfov * R2D).toFixed(1)}° · ${L.f35.toFixed(1)} mm (35 mm equiv.) · Blender camera: ${L.blenderMM.toFixed(1)} mm on a 36 mm sensor, tilt ${(+$('pitch').value).toFixed(1)}°, roll ${(+$('roll').value).toFixed(1)}°. Assumes a rectilinear lens (no fisheye).`;
+}
+['drawA', 'drawB'].forEach(id => $(id).addEventListener('click', () => {
+  const k = id === 'drawA' ? 'A' : 'B';
+  if (S.lens.draw === k) { S.lens.draw = null; S.lens.pend = null; }
+  else { if (S.lens[k].length >= 2) S.lens[k] = []; S.lens.draw = k; S.lens.pend = null; S.pick = null; }
+  lensUI(); drawMarks();
+}));
+$('clearLines').onclick = () => { S.lens.A = []; S.lens.B = []; S.lens.draw = S.lens.pend = null; lensUI(); drawMarks(); lensReport(); };
+$('bVert').addEventListener('change', solveLens);
+['hfov', 'pitch', 'roll'].forEach(id => $(id).addEventListener('input', () => { lensReport(); dofUpdate(); }));
+function camNow() {
+  const { w } = S.img, hf = Math.min(170, Math.max(5, +$('hfov').value || 60));
+  return { f: w / 2 / Math.tan(hf * D2R / 2), pitch: (+$('pitch').value || 0) * D2R, roll: (+$('roll').value || 0) * D2R, height: Math.max(0.05, +$('camH').value || 1.6) };
+}
+function dofUpdate() {
+  if (!S.img || S.plate) return;
+  const cam = camNow(), { w, h } = S.img;
+  for (const p of S.lens.dof) if (p.auto) p.d = HH.groundDepth(p.x, p.y, w, h, cam);
+  const box = $('dofList');
+  box.innerHTML = S.lens.dof.map((p, i) => `<div class="light" data-i="${i}" style="grid-template-columns:26px minmax(0,1fr) 96px 44px">
+    <b>${i + 1}</b><span>edge ${p.width.toFixed(1)} px wide${p.auto && p.d ? '<br>distance from ground' : p.auto ? '<br>above the horizon: type it' : '<br>distance typed'}</span>
+    <input type="number" min="0.05" step="any" inputmode="decimal" aria-label="Distance of sample ${i + 1} in metres" placeholder="m" value="${p.d ? +p.d.toFixed(2) : ''}">
+    <button type="button" aria-label="Remove sample ${i + 1}" style="min-height:36px;padding:0">✕</button></div>`).join('');
+  const out = $('dofOut'), L = HH.lensInfo(cam.f, w, h);
+  const ready = S.lens.dof.filter(p => p.d > 0);
+  if (ready.length < 2) { out.textContent = S.lens.dof.length ? 'Add samples at other distances (at least 2 with a distance; 4 or more is better).' : ''; return; }
+  const fit = HH.dofFit(ready, cam.f);
+  if (!fit) { out.textContent = 'These samples do not fit a depth-of-field blur. Check the distances.'; return; }
+  const N = L.blenderMM / 1000 / fit.A;
+  if (!isFinite(N) || N > 64) { out.textContent = 'No measurable depth-of-field blur: everything is about equally sharp, so use a deep focus (f/16 or more) or turn DOF off.'; return; }
+  out.textContent = `Focus about ${fit.s >= 999 ? 'infinity' : fit.s.toFixed(2) + ' m'}, about f/${N.toFixed(1)}. In Blender: Depth of Field on, Focus Distance ${fit.s.toFixed(2)} m, F-Stop ${N.toFixed(1)}, with the ${L.blenderMM.toFixed(1)} mm lens on a 36 mm sensor. ` +
+    `Fit from ${fit.used} samples, ${fit.rms.toFixed(2)} px error${fit.dropped.length ? `, ${fit.dropped.length} ignored as outliers` : ''}${ready.some(p => p.auto) ? '. Distances from the ground scale with the camera height, and so do focus and f-stop.' : '.'}`;
+}
+$('dofPick').onclick = () => { S.lens.dofPick = !S.lens.dofPick; S.lens.draw = null; S.lens.pend = null; S.pick = null; lensUI(); };
+$('dofList').addEventListener('change', e => {
+  const row = e.target.closest('.light'); if (!row || e.target.tagName !== 'INPUT') return;
+  const p = S.lens.dof[+row.dataset.i], v = parseFloat(e.target.value);
+  if (isFinite(v) && v > 0) { p.d = v; p.auto = false; } else { p.auto = true; }
+  dofUpdate();
+});
+$('dofList').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  S.lens.dof.splice(+b.closest('.light').dataset.i, 1); dofUpdate(); drawMarks();
+});
+$('camH').addEventListener('input', dofUpdate);
+
+$('toPano').onclick = async () => {
+  busy(true);
+  const { w } = S.img, f = w / 2 / Math.tan(Math.min(170, Math.max(5, +$('hfov').value || 60)) * D2R / 2);
+  const cam = { f, pitch: (+$('pitch').value || 0) * D2R, roll: (+$('roll').value || 0) * D2R };
+  let pano; await later(() => { pano = HH.plateToPano(S.img, cam, { fill: $('fill').value, maxW: 8192 }); });
+  S.plate = { img: S.img, name: S.name, coverage: pano.coverage, lens: S.lens };
+  S.img = { w: pano.w, h: pano.h, data: pano.data }; S.name = S.plate.name + '_probe';
+  $('srcNote').textContent += ` Placed in a ${pano.w}×${pano.h} probe.`;
+  await fresh(); busy(false);
+};
+$('backPlate').onclick = async () => {
+  if (!S.plate) return; busy(true);
+  const p = S.plate; S.plate = null; S.img = p.img; S.name = p.name; S.lens = p.lens;
+  await fresh(); busy(false);
+};
+
+// ---------- measure from shadow ----------
+const isPano = () => S.img && !S.hybrid && $('wrap').checked;
+function measUI() {
+  const L = S.det && S.det.lights.find(l => l.id === S.sel), on = isPano() && S.det && S.det.lights.length;
+  $('measLight').textContent = !isPano() ? 'Needs a 360° panorama (2:1, seam wrap on), since the sky is integrated from the probe.'
+    : L ? `Measuring light ${L.id}. Select another light in the list or on the image.` : 'Select a light in the list or on the image first.';
+  $('pickLit').disabled = $('pickShadow').disabled = !(on && L);
+  $('pickLit').textContent = S.pick === 'lit' ? 'Tap the image…' : S.lit ? 'Lit spot ✓' : 'Pick lit spot';
+  $('pickShadow').textContent = S.pick === 'shadow' ? 'Tap the image…' : S.shadow ? 'Shadow spot ✓' : 'Pick shadow spot';
+  $('pickLit').classList.toggle('go', S.pick === 'lit'); $('pickShadow').classList.toggle('go', S.pick === 'shadow');
+  $('measApply').disabled = !(S.meas && S.meas.ok && L);
+}
+function runMeasure() {
+  S.meas = null; const out = $('measOut');
+  const L = S.det && S.det.lights.find(l => l.id === S.sel);
+  if (!isPano() || !L || !S.lit || !S.shadow) { out.textContent = ''; measUI(); return; }
+  const m = HH.measure(S.img, S.hdr, S.det, L, S.lit, S.shadow, { normal: $('surface').value });
+  S.meas = m;
+  if (!m.ok) { out.textContent = m.error; measUI(); return; }
+  const warn = [];
+  if (m.lit.clipped) warn.push(`the lit spot has ${m.lit.clipped} clipped pixels, so this is a lower bound`);
+  if (m.K < 0.25 * m.omega) warn.push(`light ${L.id} hits this surface at a grazing angle, so check it is the light casting this shadow`);
+  if (Math.max(...m.shadow.rgb) < 0.004) warn.push('the shadow spot is nearly black, so 8-bit steps make this rough');
+  out.innerHTML = '';
+  const sw = document.createElement('i'); sw.className = 'sw'; sw.style.cssText = 'display:inline-block;vertical-align:-3px;margin-right:6px;background:' + hex(m.color);
+  out.append(sw, `Direct light is ${(Math.max(...m.ratio)).toFixed(2)}× the ambient on that surface → light ${L.id} = ×${fmt(m.value)} (now ×${fmt(L.value)}).` + (warn.length ? ' Note: ' + warn.join('; ') + '.' : ''));
+  measUI();
+}
+['pickLit', 'pickShadow'].forEach(id => $(id).addEventListener('click', () => {
+  const k = id === 'pickLit' ? 'lit' : 'shadow'; S.pick = S.pick === k ? null : k; measUI();
+}));
+$('surface').addEventListener('change', runMeasure);
+$('wrap').addEventListener('change', measUI);
+$('measApply').addEventListener('click', () => {
+  const L = S.det.lights.find(l => l.id === S.sel), m = S.meas; if (!L || !m || !m.ok) return;
+  if ($('scaleOthers').checked && L.auto > 0) {
+    const k = m.value / L.auto;
+    $('min').value = +Math.max(1, +$('min').value * k).toPrecision(4); $('max').value = +Math.max(1, +$('max').value * k).toPrecision(4);
+  }
+  L.override = +m.value.toPrecision(5); L.measuredColor = m.color;
+  rebuild().then(() => { $('measOut').textContent = `Applied: light ${L.id} = ×${fmt(L.value)}` + ($('scaleOthers').checked ? ', other lights scaled to match.' : '.'); measUI(); });
+});
+
+// ---------- controls ----------
+function syncLabels() {
+  $('thrOut').textContent = $('thr').value; $('minAreaOut').textContent = $('minArea').value + ' px';
+  $('featherOut').textContent = $('feather').value + ' px'; $('tintOut').textContent = Math.round($('tint').value * 100) + '%';
+}
+let tDet, tBld;
+const soonDetect = () => { syncLabels(); clearTimeout(tDet); tDet = setTimeout(() => detect(false), 250); };
+const soonBuild = () => { syncLabels(); clearTimeout(tBld); tBld = setTimeout(rebuild, 200); };
+['thr', 'minArea'].forEach(id => $(id).addEventListener('input', soonDetect));
+$('wrap').addEventListener('change', soonDetect);
+['feather', 'tint'].forEach(id => $(id).addEventListener('input', soonBuild));
+['min', 'max', 'rank'].forEach(id => $(id).addEventListener('change', rebuild));
+$('ev').addEventListener('input', () => { const v = +$('ev').value; $('evOut').textContent = (v > 0 ? '+' : '') + v + ' EV'; render(); });
+document.querySelector('.seg').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return; S.mode = b.dataset.mode;
+  document.querySelectorAll('.seg button').forEach(x => x.setAttribute('aria-pressed', x === b)); render();
+});
+$('lights').addEventListener('click', e => { const r = e.target.closest('.light'); if (r) select(+r.dataset.id, false); });
+$('lights').addEventListener('change', e => {
+  const inp = e.target; if (inp.tagName !== 'INPUT') return;
+  const l = S.det.lights.find(x => x.id === +inp.closest('.light').dataset.id);
+  const v = parseFloat(inp.value); l.override = isFinite(v) && v >= 1 ? v : null; if (l.override == null) l.measuredColor = null; rebuild();
+});
+view.addEventListener('click', e => {
+  if (!S.img) return;
+  const r = view.getBoundingClientRect(), x = (e.clientX - r.left) / r.width * S.img.w, y = (e.clientY - r.top) / r.height * S.img.h;
+  if (S.lens.dofPick && !S.plate) {
+    S.lens.dofPick = false;
+    const e = HH.edgeBlur(S.img, x, y, { win: Math.max(8, S.img.w * 0.008) });
+    if (e.error) $('dofOut').textContent = e.error;
+    else S.lens.dof.push({ x: e.x, y: e.y, width: e.width, d: null, auto: true });
+    dofUpdate(); lensUI(); drawMarks(); return;
+  }
+  if (S.lens.draw) {
+    if (!S.lens.pend) S.lens.pend = [x, y];
+    else { S.lens[S.lens.draw].push([S.lens.pend, [x, y]]); S.lens.pend = null; if (S.lens[S.lens.draw].length >= 2) S.lens.draw = null; solveLens(); }
+    lensUI(); drawMarks(); return;
+  }
+  if (!S.det) return;
+  if (S.pick) { S[S.pick] = [x, y]; S.pick = null; measUI(); drawMarks(); runMeasure(); return; }
+  const p = Math.min(S.img.h - 1, y | 0) * S.img.w + Math.min(S.img.w - 1, x | 0);
+  let id = S.det.labels[p];
+  if (!id) { let best = 1e9; for (const l of S.det.lights) { const d = Math.hypot(l.cx - x, l.cy - y) - Math.sqrt(l.area / Math.PI) - l.glow; if (d < best) { best = d; id = l.id; } } if (best > S.img.w * .04) id = 0; }
+  if (id) select(id, true);
+});
+$('openBtn').onclick = () => $('file').click();
+$('file').onchange = () => { const f = $('file').files[0]; if (f) loadFile(f); $('file').value = ''; };
+$('sampleBtn').onclick = async () => { busy(true); S.plate = null; S.lens = { A: [], B: [], draw: null, pend: null, exif: null, dof: [], dofPick: false }; await later(() => { S.img = sampleScene(); }); S.name = 'sample_probe'; S.hybrid = false; $('srcNote').textContent = 'Sample scene, generated: sun, a window, two small lamps, and a cast shadow on the ground (centre bottom) to try the shadow measurement.'; await fresh(); busy(false); };
+const stage = $('stage');
+['dragenter', 'dragover'].forEach(t => stage.addEventListener(t, e => { e.preventDefault(); stage.classList.add('drag'); }));
+['dragleave', 'drop'].forEach(t => stage.addEventListener(t, e => { e.preventDefault(); stage.classList.remove('drag'); }));
+stage.addEventListener('drop', e => { const f = e.dataTransfer.files[0]; if (f) loadFile(f); });
+const ro = new ResizeObserver(() => drawMarks()); ro.observe(stage);
+
+if (window.claude && window.claude.use) window.claude.use('downloads').then(ns => { dl = ns; }).catch(() => {});
+syncLabels(); setEnabled();
+$('sampleBtn').click();
+}
+</script>
+</body>
+</html>

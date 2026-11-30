@@ -1,0 +1,18 @@
+schema_version = "1.0.0"
+
+id = "hybrid_hdr_png"
+version = "1.0.0"
+name = "Hybrid HDR PNG"
+tagline = "8-bit HDRIs with overrange light in alpha, decoded in shader"
+maintainer = "Renderbrandt"
+type = "add-on"
+website = "https://renderbrandt.com"
+
+tags = ["Import-Export", "Lighting", "Render"]
+
+blender_version_min = "4.2.0"
+
+license = ["SPDX:GPL-3.0-or-later"]
+
+[permissions]
+files = "Read and write hybrid HDR PNGs and convert HDRI folders"
