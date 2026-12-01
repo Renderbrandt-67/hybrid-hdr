@@ -29,7 +29,7 @@ Which steps you need depends on what you start from:
 
 - **Web app:** open [renderbrandt-67.github.io/hybrid-hdr](https://renderbrandt-67.github.io/hybrid-hdr/) in a desktop browser. It runs fully in the browser; nothing is uploaded. To work offline, download `index.html` from the [repository](https://github.com/Renderbrandt-67/hybrid-hdr) and open it.
 - **Blender:** 4.2 or newer, Cycles or EEVEE.
-- **Extension:** download [hybrid_hdr_png-1.1.0.zip](https://github.com/Renderbrandt-67/hybrid-hdr/raw/main/dist/hybrid_hdr_png-1.1.0.zip) and drag it into Blender, or use **Edit > Preferences > Get Extensions > Install from Disk**. If an older version is installed, uninstall it first and restart Blender.
+- **Extension:** download [hybrid_hdr_png-1.2.0.zip](https://github.com/Renderbrandt-67/hybrid-hdr/raw/main/dist/hybrid_hdr_png-1.2.0.zip) and drag it into Blender, or use **Edit > Preferences > Get Extensions > Install from Disk**. If an older version is installed, uninstall it first and restart Blender.
 - **A source image:** a JPG or PNG. Wide, well-exposed images with the light sources in view give the best results; blown-out lights are fine, that is what the app rebuilds.
 
 ## Step 1 · Load the image (web app, card 1 Source)
@@ -142,6 +142,7 @@ Both tools sit in **World Properties > Hybrid HDR PNG > Lights from HDRI**. They
 | Max lights | 12 | Keeps the strongest ones |
 | Placement: Auto | on | Uses the file's scene scale: lights flat on the measured ceiling and walls, facing into the room |
 | Placement: Room | 6 m room, ceiling 1.2 m above camera, camera 1.6 m | A box room you set; used by Auto when the file has no scene scale |
+| Ceiling lights hang | 0 m | Pendants: lights that land on the ceiling are moved this far down along the same view direction (closer and smaller, the same light at the camera) |
 | Placement: Sphere | 10 m radius | Lights at one distance, facing the camera; far away is the closest match to the HDRI |
 | Remove lights from HDRI | on | Avoids counting the lights twice |
 
@@ -180,6 +181,8 @@ In tests, the Sun lamp matched the HDRI's direction exactly and its strength wit
 | Lighting looks flat, light from everywhere | A normal photo used as a 360° world, or blown-out sky ranked as a strong light | Place the frame in a 360° probe; keep *Big clipped areas are sky* on; mark the sun with ☀ |
 | No sun shadows | Nothing blown out at the sun (common with AI panoramas) | **Point out the sun** or **Find the sun from shadows** |
 | A coloured surface turned pink or white | It was treated as a light | Raise **Clip threshold**; saturated colours are normally left alone |
+| Neon sign or coloured LEDs not found | Strongly coloured lights look like coloured surfaces to the finder | **Mark a light (neon, coloured)** in card 4, then tap the brightest part; give it about ×5–20 |
+| Pendants placed flat on the ceiling | The rig mounts lights on the surface behind them | Set **Ceiling lights hang** to the drop (e.g. 0.6 m), or move them in Blender |
 | Import menu entry missing in Blender | Extension not enabled, or the file was renamed when downloaded | Enable it in Preferences; keep the zip's name; uninstall the old version and restart |
 | Light rig used a box room | The PNG has no scene scale, or it was imported before updating | Fill in card 6, export again, re-import |
 | Hard line behind the camera | The AI panorama's left and right edges don't match | In Photoshop: Offset by half the width, Generative Fill the seam, Offset back |

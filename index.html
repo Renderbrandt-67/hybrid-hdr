@@ -230,6 +230,8 @@ button:disabled{opacity:.45;cursor:default}
       <label class="row" style="grid-template-columns:auto 1fr">
         <input type="checkbox" id="optSky" checked> <span>Big clipped areas are sky, not lights</span></label>
       <p class="note">Tap ☀ on a light to make it the key light (the sun, a bare bulb). It gets the brightest value and every other light stays within 10× the dimmest.</p>
+      <button type="button" id="markPick">Mark a light (neon, coloured)</button>
+      <p class="note" id="markOut">For lights the finder skips because they are strongly coloured, like a neon sign or coloured LEDs. Tap the brightest part; the glowing area of the same colour becomes one light with its own colour.</p>
       <button type="button" id="sunPick">Point out the sun</button>
       <p class="note" id="sunOut"></p>
       <div style="display:grid;gap:8px;border-top:1px solid var(--line);padding-top:12px">
@@ -552,6 +554,72 @@ const HH = (() => {
     reindex(det, w, h);
     return L;
   }
+
+  /* Mark a light by hand (neon, coloured LEDs, a lit lampshade): grow a region from the tap over pixels that are
+     bright and the same hue as the seed. The seed is the brightest pixel near the tap. Carved out of any light
+     the pixels belonged to. Returns the new light, or null when nothing bright is there. */
+  function markLightAt(img, det, cx, cy, o = {}) {
+    const { w, h, data } = img, labels = det.labels, rs = o.seedRadius || Math.max(3, Math.round(w * 0.004));
+    const reach = o.reach || Math.round(w * 0.25), vis = new Uint8Array(w * h);
+    let seed = -1, sm = -1;
+    for (let y = Math.max(0, Math.round(cy - rs)); y <= Math.min(h - 1, Math.round(cy + rs)); y++)
+      for (let x = Math.round(cx - rs); x <= Math.round(cx + rs); x++) {
+        const p = y * w + ((x % w) + w) % w, j = p * 4, m = S2L[data[j]] + S2L[data[j + 1]] + S2L[data[j + 2]];
+        if (m > sm) { sm = m; seed = p; }
+      }
+    const j0 = seed * 4, s = [S2L[data[j0]], S2L[data[j0 + 1]], S2L[data[j0 + 2]]], smax = Math.max(...s);
+    if (smax < 0.25) return null;
+    const hueSat = (r, g, b) => { const m = Math.max(r, g, b), n = Math.min(r, g, b), d = m - n; if (d <= 0) return [0, 0];
+      let hh = m === r ? ((g - b) / d) % 6 : m === g ? (b - r) / d + 2 : (r - g) / d + 4; return [hh * 60, d / m]; };
+    // reference hue: the saturation-weighted hue of bright pixels around the seed (a blown neon core is near white)
+    let hx = 0, hy = 0;
+    const rr = rs * 3;
+    for (let y = Math.max(0, Math.round(cy - rr)); y <= Math.min(h - 1, Math.round(cy + rr)); y++)
+      for (let x = Math.round(cx - rr); x <= Math.round(cx + rr); x++) {
+        const j = (y * w + ((x % w) + w) % w) * 4, r = S2L[data[j]], g = S2L[data[j + 1]], b = S2L[data[j + 2]];
+        if (Math.max(r, g, b) < smax * 0.35) continue;
+        const [hu, sa] = hueSat(r, g, b), a = hu * Math.PI / 180; hx += Math.cos(a) * sa; hy += Math.sin(a) * sa;
+      }
+    const refHue = Math.atan2(hy, hx) * 180 / Math.PI, colored = Math.hypot(hx, hy) > 1e-3;
+    const lumMin = smax * (o.drop || 0.35), tol = o.tol || 30;
+    const sx = seed % w, sy = (seed - sx) / w;
+    const ok = p => {
+      const j = p * 4, r = S2L[data[j]], g = S2L[data[j + 1]], b = S2L[data[j + 2]], m = Math.max(r, g, b);
+      if (m < lumMin) return false;
+      const [hu, sa] = hueSat(r, g, b);
+      if (sa < 0.2 || !colored) return m >= smax * 0.8;    // near-white: only the hot core
+      let dh = Math.abs(hu - refHue) % 360; dh = Math.min(dh, 360 - dh);
+      return dh < tol;
+    };
+    const pts = [seed], st = [seed]; vis[seed] = 1; const nb = new Int32Array(8);
+    while (st.length) {
+      const c = st.pop(), k = nb8(c, w, h, o.wrap !== false, nb);
+      for (let i = 0; i < k; i++) { const r = nb[i]; if (vis[r]) continue; vis[r] = 1;
+        const x = r % w, y = (r - x) / w; let dx = Math.abs(x - sx); dx = Math.min(dx, w - dx);
+        if (dx > reach || Math.abs(y - sy) > reach) continue;
+        if (ok(r)) { pts.push(r); st.push(r); } }
+    }
+    const id = det.lights.reduce((m, l) => Math.max(m, l.id), 0) + 1;
+    // lights mostly swallowed by the marked area (a blown neon core) join it whole
+    const took = new Map(), had = new Map(det.lights.map(l => [l.id, l.area]));
+    for (const p of pts) if (labels[p]) took.set(labels[p], (took.get(labels[p]) || 0) + 1);
+    const absorb = new Set([...took].filter(([l, k]) => k > 0.5 * (had.get(l) || 1)).map(([l]) => l));
+    if (absorb.size) { const inR = new Uint8Array(w * h); for (const p of pts) inR[p] = 1;
+      for (let p = 0; p < w * h; p++) if (absorb.has(labels[p]) && !inR[p]) pts.push(p); }
+    let cr = 0, cg = 0, cb = 0;
+    for (const p of pts) { labels[p] = id; const j = p * 4; cr += S2L[data[j]]; cg += S2L[data[j + 1]]; cb += S2L[data[j + 2]]; }
+    // colour: the saturated rim tells the hue better than the blown core, so weight by saturation
+    let wr = 0, wg = 0, wb = 0, ws = 0;
+    for (const p of pts) { const j = p * 4, r = S2L[data[j]], g = S2L[data[j + 1]], b = S2L[data[j + 2]], m = Math.max(r, g, b, 1e-6),
+      sat = 1 - Math.min(r, g, b) / m; wr += r / m * sat; wg += g / m * sat; wb += b / m * sat; ws += sat; }
+    let col = ws > 1e-3 ? [wr / ws, wg / ws, wb / ws] : [cr, cg, cb];
+    const mx = Math.max(...col, 1e-6); col = col.map(v => v / mx);
+    const L = { id, area: 0, frac: 0, glow: 0.5, color: col, override: null, auto: 1, value: 1,
+      star: { score: 0, spikes: 0, found: false }, marked: true };
+    det.lights.push(L);
+    reindex(det, w, h);
+    return L;
+  }
   // Rebuild pixel lists, sizes and centres after labels changed; drop lights left with no pixels.
   function reindex(det, w, h) {
     const n = w * h, labels = det.labels, byId = new Map(det.lights.map(l => [l.id, l]));
@@ -590,8 +658,8 @@ const HH = (() => {
     const feAll = Math.max(0, o.feather), tint = o.tint;
     for (const L of det.lights) {
       // small lights and the key light keep a hard edge: feathering a few-pixel disc would lose much of its light
-      const I = L.value, c = L.measuredColor || L.color.map(v => 1 + (v - 1) * tint);
-      const fe = (L.area < 400 || L.key || L.sun) ? 0 : feAll;
+      const I = L.value, c = L.measuredColor || (L.marked ? L.color : null) || L.color.map(v => 1 + (v - 1) * tint);
+      const fe = (L.area < 400 || L.key || L.sun || L.marked) ? 0 : feAll;
       for (let i = L.start; i < L.end; i++) {
         const d = dist[i] || 255, p = pix[i] * 4;
         let t = fe > 0 ? Math.min(1, Math.max(0, (d - 0.5) / fe)) : 1; t = t * t * (3 - 2 * t);
@@ -1244,7 +1312,7 @@ const HH = (() => {
     return concat([lh, nm, data, ch, nm, eo]);
   }
 
-  return { S2L, l2s, l2sExact, DEFAULT_RANGE, starburst, addLightAt, sunRadiusPx, detect, measure, dirOf, exifFocal, vanishingPoint, calibrate, outpaintMask, mergeReal, sunFromShadows, panoDir, panoPix, cameraHeightFromObject, sceneScale, wallDistance, edgeBlur, groundDepth, dofFit, lensInfo, fFrom35, upFrom, plateToPano, assign, build, getLin, hybridRGBA, encodePNG, decodePNG, fromHybrid, encodeEXR, encodeHDR, zipStore, crc32 };
+  return { S2L, l2s, l2sExact, DEFAULT_RANGE, starburst, addLightAt, markLightAt, sunRadiusPx, detect, measure, dirOf, exifFocal, vanishingPoint, calibrate, outpaintMask, mergeReal, sunFromShadows, panoDir, panoPix, cameraHeightFromObject, sceneScale, wallDistance, edgeBlur, groundDepth, dofFit, lensInfo, fFrom35, upFrom, plateToPano, assign, build, getLin, hybridRGBA, encodePNG, decodePNG, fromHybrid, encodeEXR, encodeHDR, zipStore, crc32 };
 })();
 if (typeof module !== 'undefined') module.exports = HH;
 </script>
@@ -1252,7 +1320,7 @@ if (typeof module !== 'undefined') module.exports = HH;
 {
 const $ = id => document.getElementById(id);
 const PRESETS = [['Indoor lamps', 4, 60], ['Overcast sky', 2, 40], ['Studio softboxes', 3, 25], ['Sun and sky', 8, 50000]];
-const S = { img: null, det: null, hdr: null, name: 'probe', hybrid: false, mode: 'result', sel: 0, map: null, pw: 0, ph: 0, pick: null, lit: null, shadow: null, meas: null, sunPick: false, sunPt: null, sfs: { on: false, pts: [], triples: [], res: null }, scale: { mode: null, obj: [], floor: [], ceil: [], res: null }, plate: null, lens: { A: [], B: [], draw: null, pend: null, exif: null, dof: [], dofPick: false } };
+const S = { img: null, det: null, hdr: null, name: 'probe', hybrid: false, mode: 'result', sel: 0, map: null, pw: 0, ph: 0, pick: null, lit: null, shadow: null, meas: null, sunPick: false, sunPt: null, markPick: false, marks: [], sfs: { on: false, pts: [], triples: [], res: null }, scale: { mode: null, obj: [], floor: [], ceil: [], res: null }, plate: null, lens: { A: [], B: [], draw: null, pend: null, exif: null, dof: [], dofPick: false } };
 const view = $('view'), ctx = view.getContext('2d'), marks = $('marks');
 let dl; // downloads namespace, if the host offers one
 
@@ -1311,7 +1379,7 @@ async function fresh() {
   $('wrap').checked = Math.abs(w / h - 2) < 0.05;
   const ma = Math.max(4, Math.round(w * h * 2e-5));
   $('minArea').max = Math.max(2000, ma * 4); $('minArea').value = ma;
-  S.sel = 0; S.sunPt = null; S.sunPick = false; S.sfs = { on: false, pts: [], triples: [], res: null }; $('shadowOut').textContent = ''; shadowUI(); S.scale = { mode: null, obj: [], floor: [], ceil: [], res: null }; $('scaleOut').textContent = ''; scaleUI(); $('sunOut').textContent = ''; syncLabels(); setupPreview(); lensInit();
+  S.sel = 0; S.sunPt = null; S.sunPick = false; S.marks = []; S.markPick = false; markUI(); S.sfs = { on: false, pts: [], triples: [], res: null }; $('shadowOut').textContent = ''; shadowUI(); S.scale = { mode: null, obj: [], floor: [], ceil: [], res: null }; $('scaleOut').textContent = ''; scaleUI(); $('sunOut').textContent = ''; syncLabels(); setupPreview(); lensInit();
   await detect(true);
 }
 
@@ -1320,7 +1388,7 @@ const opts = () => ({ threshold: +$('thr').value, minArea: +$('minArea').value, 
 async function detect(ask) {
   if (!S.img || S.hybrid) return;
   busy(true);
-  await later(() => { S.det = HH.detect(S.img, opts()); if (S.sunPt) applySun(); });
+  await later(() => { S.det = HH.detect(S.img, opts()); S.marks.forEach(m => applyMark(m)); if (S.sunPt) applySun(); });
   S.lit = S.shadow = S.meas = null; S.pick = null;
   await rebuild();
   busy(false);
@@ -1414,7 +1482,7 @@ function renderLights() {
   const t = +$('tint').value;
   box.innerHTML = S.det.lights.map(l => `<div class="light${l.id === S.sel ? ' sel' : ''}" data-id="${l.id}">
     <b>${l.id}</b><i class="sw" style="background:${hex(l.measuredColor || l.color.map(v => 1 + (v - 1) * t))}"></i>
-    <span><em>×${fmt(l.value)}</em>${l.measuredColor ? ' measured' : l.override != null ? ' set by you' : l.role === 'key' ? (l.sun ? ' sun' : ' key light') : l.role === 'starburst' ? ' starburst found' : l.role === 'sky' ? ' sky' : ' auto'}<br>${l.area.toLocaleString()} px · halo ${l.glow.toFixed(1)} px</span>
+    <span><em>×${fmt(l.value)}</em>${l.measuredColor ? ' measured' : l.override != null ? ' set by you' : l.marked ? ' marked, auto' : l.role === 'key' ? (l.sun ? ' sun' : ' key light') : l.role === 'starburst' ? ' starburst found' : l.role === 'sky' ? ' sky' : ' auto'}<br>${l.area.toLocaleString()} px · halo ${l.glow.toFixed(1)} px</span>
     <input type="number" min="1" step="any" inputmode="decimal" aria-label="Strength of light ${l.id}" placeholder="${fmt(l.auto)}" value="${l.override != null ? l.override : ''}" class="${l.override != null ? 'man' : ''}">
     <button type="button" class="key" aria-pressed="${!!l.key}" aria-label="Make light ${l.id} the key light" title="Key light">☀</button>
   </div>`).join('');
@@ -1447,7 +1515,7 @@ chips($('askChips'), p => { $('askMin').value = p[1]; $('askMax').value = p[2]; 
 chips($('chips'), p => { $('min').value = p[1]; $('max').value = p[2]; rebuild(); });
 
 // ---------- export ----------
-function setEnabled() { ['xPng', 'xExr', 'xHdr'].forEach(id => $(id).disabled = !S.img); document.querySelectorAll('#detCard input,#strCard input,#strCard select,#chips button,#sunPick').forEach(i => i.disabled = S.hybrid); if (S.hybrid) { $('ask').classList.remove('on'); $('strCard').classList.remove('want'); } }
+function setEnabled() { ['xPng', 'xExr', 'xHdr'].forEach(id => $(id).disabled = !S.img); document.querySelectorAll('#detCard input,#strCard input,#strCard select,#chips button,#sunPick,#markPick').forEach(i => i.disabled = S.hybrid); if (S.hybrid) { $('ask').classList.remove('on'); $('strCard').classList.remove('want'); } }
 async function save(name, bytes) {
   const ext = name.split('.').pop();
   if (dl) {
@@ -1493,6 +1561,14 @@ function applySun() {
 }
 function sunUI() { if (typeof shadowUI === 'function') shadowUI(); $('sunPick').textContent = S.sunPick ? 'Tap the sun…' : S.sunPt ? 'Point out the sun again' : 'Point out the sun'; $('sunPick').classList.toggle('go', S.sunPick); }
 $('sunPick').onclick = () => { if (!S.det) return; S.sunPick = !S.sunPick; S.pick = null; S.lens.draw = null; S.lens.dofPick = false; sunUI(); };
+
+// ---------- mark a coloured light by hand ----------
+function applyMark(pt) {
+  const pano = Math.abs(S.img.w / S.img.h - 2) < 0.05;
+  return HH.markLightAt(S.img, S.det, pt[0], pt[1], { wrap: pano });
+}
+function markUI() { $('markPick').textContent = S.markPick ? 'Tap the light…' : 'Mark a light (neon, coloured)'; $('markPick').classList.toggle('go', S.markPick); }
+$('markPick').onclick = () => { if (!S.det) return; S.markPick = !S.markPick; S.sunPick = false; S.pick = null; S.lens.draw = null; S.lens.dofPick = false; sunUI(); markUI(); };
 
 // ---------- AI fill round trip ----------
 const aiGrow = () => Math.max(4, Math.round(S.plate.pw * 0.004));
@@ -1879,6 +1955,14 @@ view.addEventListener('click', e => {
     S.sfs.pts.push([x, y]);
     if (S.sfs.pts.length === 3) { S.sfs.triples.push(S.sfs.pts); S.sfs.pts = []; solveShadows(); }
     shadowUI(); drawMarks(); return;
+  }
+  if (S.markPick && S.det) {
+    S.markPick = false; markUI(); busy(true);
+    later(() => { const L = applyMark([x, y]);
+      if (L) { S.marks.push([x, y]); S.sel = L.id; $('markOut').textContent = `Marked as light ${L.id}: ${L.area.toLocaleString()} px. Give it a value in the list; neon is usually ×5–20, a coloured LED panel ×20–100.`; }
+      else $('markOut').textContent = 'Nothing bright enough there. Tap the brightest part of the light.'; })
+      .then(() => rebuild()).then(() => { busy(false); });
+    return;
   }
   if (S.sunPick && S.det) {
     S.sunPick = false; S.sunPt = [x, y]; busy(true);

@@ -332,6 +332,19 @@ def plane_hit(d, planes):
     return best
 
 
+def drop_ceiling_hit(d, hit, drop):
+    """A light that lands on the ceiling, moved down to hang `drop` below it along the same direction.
+    Kept at least 5 cm above the camera; other planes pass through unchanged."""
+    t, n, c = hit
+    if n[2] > -0.5:
+        return hit
+    ceil = -c
+    z = max(0.05, ceil - drop)
+    if d[2] <= 1e-6:
+        return hit
+    return (z / d[2], n, -z)
+
+
 def room_distance(d, room, ceiling, floor):
     """Distance along d from the camera to the walls, ceiling or floor of a box room around it."""
     t = []
@@ -870,6 +883,9 @@ if bpy is not None:
         ceiling: FloatProperty(name="Ceiling above camera", default=1.2, min=0.1, unit="LENGTH")
         floor: FloatProperty(name="Camera height", default=1.6, min=0.1, unit="LENGTH")
         radius: FloatProperty(name="Sphere radius", default=10.0, min=0.5, unit="LENGTH")
+        drop: FloatProperty(name="Ceiling lights hang", default=0.0, min=0.0, unit="LENGTH",
+                            description="Pendants: place lights that land on the ceiling this far below it, "
+                                        "along the same view direction (closer, smaller, same light at the camera)")
         remove: BoolProperty(name="Remove lights from HDRI", default=True)
 
         def draw(self, context):
@@ -881,6 +897,7 @@ if bpy is not None:
                     l.label(text="Box room below is used only where the file has no scene scale")
                 for p in ("room_size", "ceiling", "floor"):
                     l.prop(self, p)
+                l.prop(self, "drop")
             else:
                 l.prop(self, "radius")
             l.prop(self, "remove")
@@ -905,7 +922,7 @@ if bpy is not None:
                     scene = None
             col = _rig_collection(context, "HDRI Light Rig")
             h, w = lab.shape
-            used_scene = 0
+            used_scene = dropped = 0
             dirs = equirect_dirs(w, h)
             for i, L in enumerate(lights, 1):
                 d_img = L["dir"]
@@ -921,6 +938,9 @@ if bpy is not None:
                     planes = scene_planes(scene) if scene else scene_planes(None, self.room_size, self.ceiling, self.floor)
                     hit = plane_hit(np.asarray(d_img, float), planes)
                     used_scene += bool(scene and hit)
+                    if hit and self.drop > 0:
+                        hit = drop_ceiling_hit(np.asarray(d_img, float), hit, self.drop)
+                        dropped += hit[1][2] < -0.5 and self.drop > 0
                 if hit:
                     # mounted flat on the surface: the footprint of the light's pixels on that plane
                     t0, n_in, c = hit
@@ -977,6 +997,8 @@ if bpy is not None:
             how = ("scene scale from the file for %d of them" % used_scene) if scene else ("box room" if self.placement != "SPHERE" else "sphere")
             if self.placement == "AUTO" and not scene:
                 how = "box room; no scene scale in this file"
+            if dropped:
+                how += "; %d hung %.2f below the ceiling" % (dropped, self.drop)
             self.report({"INFO"}, "Built %d area lights (%s)%s" % (len(lights), how,
                                                                     ", removed from the HDRI" if self.remove else ""))
             return {"FINISHED"}
