@@ -27,7 +27,7 @@ blender -b -P hybrid_compare.py -- studio.exr sky.hdr --out compare --samples 25
 | 255 | An ordinary 8-bit sRGB pixel, untouched |
 | < 255 | RGB = the light's colour (brightest channel = 1.0); brightness = `range ^ ((255 − alpha) / 255)` |
 
-`range` is stored in a PNG `tEXt` chunk: `HybridHDR` = `v1;range=65536;encoding=log;alpha255=ldr`. The default 65536 gives about 4.4% brightness steps from 1× to 65,536×.
+`range` is stored in a PNG `tEXt` chunk: `HybridHDR` = `v1;range=65536;encoding=log;alpha255=ldr`. The default 65536 gives about 4.4% brightness steps from 1× to 65,536×. The web tool raises it in powers of two when a light is brighter (a true-size sun can reach several hundred thousand), so decoders must read `range` from the file.
 
 Decoders should decode each texel and then filter. Filtering the encoded values blends log-brightness and loses energy around small bright sources. The Blender extension does this with four nearest-texel lookups and a bilinear blend.
 

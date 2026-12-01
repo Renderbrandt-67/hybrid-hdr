@@ -223,7 +223,7 @@ button:disabled{opacity:.45;cursor:default}
           <option value="light">Faces the light</option>
         </select></label>
       <label class="row" style="grid-template-columns:auto 1fr">
-        <input type="checkbox" id="scaleOthers" checked> <span>Scale the other lights to match</span></label>
+        <input type="checkbox" id="scaleOthers" checked> <span>Scale the other lights to match (not for the key light)</span></label>
       <p class="note" id="measOut"></p>
       <button type="button" class="go" id="measApply" disabled>Apply to light</button>
     </section>
@@ -235,7 +235,7 @@ button:disabled{opacity:.45;cursor:default}
         <button type="button" id="xExr"><span>OpenEXR</span><small>32-bit float, ZIP, for Blender</small></button>
         <button type="button" id="xHdr"><span>Radiance .hdr</span><small>RGBE</small></button>
       </div>
-      <p class="note" id="xNote">Alpha 255 means a plain 8-bit pixel. Below 255, the pixel's RGB holds the light's colour, and its brightness is 65536^((255 − alpha) / 255). Ordinary viewers show these lights as see-through spots. Open the PNG here again to decode it.</p>
+      <p class="note" id="xNote">Alpha 255 means a plain 8-bit pixel. Below 255, the pixel's RGB holds the light's colour, and its brightness is range^((255 − alpha) / 255), with range 65536 unless a light is brighter. Ordinary viewers show these lights as see-through spots. Open the PNG here again to decode it.</p>
     </section>
   </div>
 </main>
@@ -529,9 +529,11 @@ const HH = (() => {
         if (m >= 0 && !dist[m] && labels[r] === labels[p]) { dist[m] = Math.min(255, dist[i] + 1); q.push(m); }
       }
     }
-    const fe = Math.max(0, o.feather), tint = o.tint;
+    const feAll = Math.max(0, o.feather), tint = o.tint;
     for (const L of det.lights) {
+      // small lights and the key light keep a hard edge: feathering a few-pixel disc would lose much of its light
       const I = L.value, c = L.measuredColor || L.color.map(v => 1 + (v - 1) * tint);
+      const fe = (L.area < 400 || L.key || L.sun) ? 0 : feAll;
       for (let i = L.start; i < L.end; i++) {
         const d = dist[i] || 255, p = pix[i] * 4;
         let t = fe > 0 ? Math.min(1, Math.max(0, (d - 0.5) / fe)) : 1; t = t * t * (3 - 2 * t);
@@ -1257,8 +1259,12 @@ async function exportAs(kind) {
   if (!S.img) return; busy(true);
   try {
     if (kind === 'png') {
-      const rgba = HH.hybridRGBA(S.img, S.hdr, HH.DEFAULT_RANGE);
-      await save(S.name + '_hybrid.png', await HH.encodePNG(S.img.w, S.img.h, rgba, { HybridHDR: `v1;range=${HH.DEFAULT_RANGE};encoding=log;alpha255=ldr` }));
+      // the scale must reach the brightest pixel: grow it in powers of two past the default 65536
+      let peak = 1; if (S.hdr) for (let i = 0; i < S.hdr.sv.length; i++) if (S.hdr.sv[i] > peak) peak = S.hdr.sv[i];
+      const range = Math.max(HH.DEFAULT_RANGE, Math.pow(2, Math.ceil(Math.log2(peak * 1.001))));
+      const rgba = HH.hybridRGBA(S.img, S.hdr, range);
+      await save(S.name + '_hybrid.png', await HH.encodePNG(S.img.w, S.img.h, rgba, { HybridHDR: `v1;range=${range};encoding=log;alpha255=ldr` }));
+      if (range > HH.DEFAULT_RANGE) $('xNote').textContent = `Brightest light ×${fmt(peak)}, so this PNG uses a range of ${range.toLocaleString()} (steps of ${((Math.exp(Math.log(range) / 255) - 1) * 100).toFixed(1)}%). The Blender add-on reads it from the file.`;
     } else if (kind === 'exr') await save(S.name + '.exr', await HH.encodeEXR(S.img, S.hdr));
     else await save(S.name + '.hdr', HH.encodeHDR(S.img, S.hdr));
   } finally { busy(false); }
@@ -1414,12 +1420,14 @@ $('surface').addEventListener('change', runMeasure);
 $('wrap').addEventListener('change', measUI);
 $('measApply').addEventListener('click', () => {
   const L = S.det.lights.find(l => l.id === S.sel), m = S.meas; if (!L || !m || !m.ok) return;
-  if ($('scaleOthers').checked && L.auto > 0) {
+  const isKey = L.role === 'key' || L.role === 'starburst';
+  if (isKey) $('max').value = +m.value.toPrecision(5);          // the key light is the brightest: the sky and others are independent of it
+  else if ($('scaleOthers').checked && L.auto > 0) {
     const k = m.value / L.auto;
     $('min').value = +Math.max(1, +$('min').value * k).toPrecision(4); $('max').value = +Math.max(1, +$('max').value * k).toPrecision(4);
   }
   L.override = +m.value.toPrecision(5); L.measuredColor = m.color;
-  rebuild().then(() => { $('measOut').textContent = `Applied: light ${L.id} = ×${fmt(L.value)}` + ($('scaleOthers').checked ? ', other lights scaled to match.' : '.'); measUI(); });
+  rebuild().then(() => { $('measOut').textContent = `Applied: light ${L.id} = ×${fmt(L.value)}` + (isKey ? ', set as the brightest value; other lights unchanged.' : $('scaleOthers').checked ? ', other lights scaled to match.' : '.'); measUI(); });
 });
 
 // ---------- controls ----------
