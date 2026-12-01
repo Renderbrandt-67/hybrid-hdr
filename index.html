@@ -15,6 +15,7 @@
 :root{color-scheme:light dark;--bg:light-dark(#ffffff,#111214);--ink:light-dark(#141518,#ecebe8);--mute:light-dark(#5d6067,#9a9ca3);--line:light-dark(#e3e3df,#2a2c31);--panel:light-dark(#f4f4f1,#18191c);--hot:#ff5a36;--hot2:light-dark(#d93d1b,#ff7a5c);--stage:#1b1c1f;--field:light-dark(#fff,#0e0f11)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
 h1,h2{font-family:Archivo,Inter,sans-serif;margin:0;line-height:1.05;text-wrap:balance}
 h1{font-size:clamp(28px,4vw,40px);font-weight:800}
@@ -166,6 +167,30 @@ button:disabled{opacity:.45;cursor:default}
           </select></label>
         <button type="button" class="go" id="toPano">Place in 360° probe</button>
       </div>
+      <div id="aiFill" hidden style="display:grid;gap:10px;border-top:1px solid var(--line);padding-top:12px">
+        <h3 style="margin:0;font:600 15px/1.2 Archivo,Inter">AI fill (optional)</h3>
+        <p class="note">Export the probe and a mask, fill the masked area in an outpainting tool (white = fill, black = keep), then load the result here. Your real pixels are put back over it, and the seam is blended.</p>
+        <div class="pair">
+          <button type="button" id="aiExport">Export for AI fill</button>
+          <button type="button" id="aiLoad">Load AI panorama</button>
+        </div>
+        <label class="row" style="grid-template-columns:auto 1fr">
+          <input type="checkbox" id="aiMerge" checked> <span>Put my real pixels back (for mask-based tools; turn off for tools like HunyuanWorld that take the photo and place it themselves)</span></label>
+        <div style="display:grid;gap:8px">
+          <div class="pair">
+            <button type="button" id="aiPrompt">Suggest prompt</button>
+            <select id="aiFor" aria-label="Prompt for">
+              <option value="general">For Skybox AI, Krea, HunyuanWorld</option>
+              <option value="chatgpt">For ChatGPT</option>
+              <option value="photoshop">For Photoshop Generative Fill</option>
+            </select>
+          </div>
+          <textarea id="aiText" rows="7" hidden style="width:100%;font:15px/1.45 Inter,sans-serif;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--field);color:inherit;resize:vertical"></textarea>
+          <div class="chips" id="aiCopyRow" hidden><button type="button" id="aiCopy">Copy prompt</button><span class="note" id="aiPromptNote" style="align-self:center"></span></div>
+        </div>
+        <input type="file" id="aiFile" accept="image/*" hidden>
+        <p class="note" id="aiOut"></p>
+      </div>
       <button type="button" id="backPlate" hidden>Back to the original frame</button>
     </section>
 
@@ -207,6 +232,13 @@ button:disabled{opacity:.45;cursor:default}
       <p class="note">Tap ☀ on a light to make it the key light (the sun, a bare bulb). It gets the brightest value and every other light stays within 10× the dimmest.</p>
       <button type="button" id="sunPick">Point out the sun</button>
       <p class="note" id="sunOut"></p>
+      <div style="display:grid;gap:8px;border-top:1px solid var(--line);padding-top:12px">
+        <button type="button" id="shadowPick">Find the sun from shadows</button>
+        <p class="note">For a 360° panorama. For each upright object (a post, a plant, a chair leg), tap where it meets the ground, then a point straight above that, then the tip of that point's shadow. One object is enough; two or three show how well the shadows agree.</p>
+        <div class="chips"><button type="button" class="go" id="shadowPlace" disabled>Place the sun there</button><button type="button" id="shadowClear">Clear</button></div>
+        <p class="note" id="shadowOut"></p>
+      </div>
+
       <div class="lights" id="lights"></div>
     </section>
 
@@ -772,7 +804,7 @@ const HH = (() => {
         }
       }
     } else for (let p = 0; p < W * H; p++) if (!inside[p]) out[p * 4 + 3] = 255;
-    return { w: W, h: H, data: out, coverage: inside.reduce((a, b) => a + b, 0) / (W * H) };
+    return { w: W, h: H, data: out, inside, coverage: inside.reduce((a, b) => a + b, 0) / (W * H) };
   }
 
   // ---------- depth of field ----------
@@ -875,6 +907,72 @@ const HH = (() => {
     const keep = S.filter((p, i) => res[i] <= Math.max(0.6, 3 * med)), dropped = S.filter((p, i) => res[i] > Math.max(0.6, 3 * med));
     if (dropped.length && keep.length >= 3) fit = dofFitOnce(keep, f) || fit;
     return Object.assign(fit, { used: dropped.length && keep.length >= 3 ? keep.length : S.length, dropped });
+  }
+
+  // ---------- sun from shadows (equirect, Blender layout: centre faces +X, z up) ----------
+  const panoDir = (x, y, w, h) => { const ph = 2 * Math.PI * (0.5 - x / w), lat = Math.PI / 2 - Math.PI * y / h, c = Math.cos(lat); return [c * Math.cos(ph), c * Math.sin(ph), Math.sin(lat)]; };
+  const panoPix = (d, w, h) => [(0.5 - Math.atan2(d[1], d[0]) / (2 * Math.PI)) * w, (0.5 - Math.asin(Math.max(-1, Math.min(1, d[2]))) / Math.PI) * h];
+  /* One upright object: base (on the ground), top (straight above the base), tip (the top's shadow on the ground).
+     Camera at the origin, ground at z = -1 (the camera height cancels out). Returns the unit sun direction or an error. */
+  function sunFromTriple(base, top, tip, w, h) {
+    const rb = panoDir(base[0], base[1], w, h), rt = panoDir(top[0], top[1], w, h), rs = panoDir(tip[0], tip[1], w, h);
+    if (rb[2] > -0.01) return { error: 'The base has to be on the ground, below the horizon.' };
+    if (rs[2] > -0.01) return { error: 'The shadow tip has to be on the ground, below the horizon.' };
+    const B = rb.map(v => v / -rb[2]), T = rs.map(v => v / -rs[2]);       // points on the ground plane z = -1
+    // top: on the vertical line through B, along the camera ray rt -> closest approach of the two lines
+    const hb = Math.hypot(rt[0], rt[1]); if (hb < 1e-6) return { error: 'The top is straight up from the camera; pick another object.' };
+    const tRay = (rt[0] * B[0] + rt[1] * B[1]) / (hb * hb);               // distance along rt matching B's horizontal position
+    const Z = rt[2] * tRay;
+    if (!(tRay > 0) || Z <= -1) return { error: 'The top has to be above the base.' };
+    const Top = [B[0], B[1], Z];
+    const d = [Top[0] - T[0], Top[1] - T[1], Top[2] - T[2]], l = Math.hypot(...d);
+    if (l < 1e-6) return { error: 'The shadow tip is on the object.' };
+    const dir = d.map(v => v / l);
+    if (dir[2] <= 0) return { error: 'That puts the sun below the horizon. Check that the tip is the shadow of the top you marked.' };
+    return { dir };
+  }
+  function sunFromShadows(triples, w, h) {
+    const res = triples.map(t => sunFromTriple(t[0], t[1], t[2], w, h)), ok = res.filter(r => r.dir);
+    if (!ok.length) return { results: res, error: (res.find(r => r.error) || {}).error || 'Mark at least one object.' };
+    let m = [0, 0, 0]; ok.forEach(r => { m[0] += r.dir[0]; m[1] += r.dir[1]; m[2] += r.dir[2]; });
+    const l = Math.hypot(...m); m = m.map(v => v / l);
+    const spread = ok.length > 1 ? Math.max(...ok.map(r => Math.acos(Math.min(1, r.dir[0] * m[0] + r.dir[1] * m[1] + r.dir[2] * m[2])))) * 180 / Math.PI : null;
+    return { results: res, dir: m, el: Math.asin(m[2]) * 180 / Math.PI, az: Math.atan2(m[1], m[0]) * 180 / Math.PI, spread, pixel: panoPix(m, w, h), used: ok.length };
+  }
+
+  // ---------- AI outpainting round trip ----------
+  // Distance (px, capped) from each real pixel to the nearest pixel outside the frame, wrapping horizontally.
+  function insideDistance(inside, w, h, cap) {
+    const d = new Uint16Array(w * h).fill(0), q = [];
+    for (let p = 0; p < w * h; p++) if (inside[p]) {
+      const x = p % w, y = (p - x) / w;
+      const edge = !inside[y * w + (x + 1) % w] || !inside[y * w + (x + w - 1) % w] || (y > 0 && !inside[p - w]) || (y < h - 1 && !inside[p + w]);
+      if (edge) { d[p] = 1; q.push(p); }
+    }
+    for (let i = 0; i < q.length; i++) {
+      const p = q[i], x = p % w, y = (p - x) / w, nd = d[p] + 1; if (nd > cap) continue;
+      for (const r of [y * w + (x + 1) % w, y * w + (x + w - 1) % w, y > 0 ? p - w : -1, y < h - 1 ? p + w : -1])
+        if (r >= 0 && inside[r] && !d[r]) { d[r] = nd; q.push(r); }
+    }
+    for (let p = 0; p < w * h; p++) if (inside[p] && !d[p]) d[p] = cap + 1;
+    return d;
+  }
+  // Mask for outpainting tools: white = generate, black = keep. Reaches `grow` px into the frame so the seam can blend.
+  function outpaintMask(inside, w, h, grow) {
+    const d = insideDistance(inside, w, h, grow + 1), out = new Uint8Array(w * h * 4);
+    for (let p = 0; p < w * h; p++) { const v = (!inside[p] || d[p] <= grow) ? 255 : 0; out[p * 4] = out[p * 4 + 1] = out[p * 4 + 2] = v; out[p * 4 + 3] = 255; }
+    return out;
+  }
+  // Put the real pixels back over an AI panorama (same size), blending over `feather` px inside the frame edge.
+  function mergeReal(ai, real, inside, w, h, feather) {
+    const d = insideDistance(inside, w, h, feather + 1), out = new Uint8ClampedArray(w * h * 4);
+    for (let p = 0; p < w * h; p++) {
+      const j = p * 4;
+      let t = inside[p] ? Math.min(1, d[p] / Math.max(1, feather)) : 0; t = t * t * (3 - 2 * t);
+      for (let k = 0; k < 3; k++) out[j + k] = l2sExact(S2L[ai[j + k]] * (1 - t) + S2L[real[j + k]] * t);
+      out[j + 3] = 255;
+    }
+    return out;
   }
 
   // ---------- bytes helpers ----------
@@ -1053,7 +1151,7 @@ const HH = (() => {
     return concat([lh, nm, data, ch, nm, eo]);
   }
 
-  return { S2L, l2s, l2sExact, DEFAULT_RANGE, starburst, addLightAt, sunRadiusPx, detect, measure, dirOf, exifFocal, vanishingPoint, calibrate, edgeBlur, groundDepth, dofFit, lensInfo, fFrom35, upFrom, plateToPano, assign, build, getLin, hybridRGBA, encodePNG, decodePNG, fromHybrid, encodeEXR, encodeHDR, zipStore, crc32 };
+  return { S2L, l2s, l2sExact, DEFAULT_RANGE, starburst, addLightAt, sunRadiusPx, detect, measure, dirOf, exifFocal, vanishingPoint, calibrate, outpaintMask, mergeReal, sunFromShadows, panoDir, panoPix, edgeBlur, groundDepth, dofFit, lensInfo, fFrom35, upFrom, plateToPano, assign, build, getLin, hybridRGBA, encodePNG, decodePNG, fromHybrid, encodeEXR, encodeHDR, zipStore, crc32 };
 })();
 if (typeof module !== 'undefined') module.exports = HH;
 </script>
@@ -1061,7 +1159,7 @@ if (typeof module !== 'undefined') module.exports = HH;
 {
 const $ = id => document.getElementById(id);
 const PRESETS = [['Indoor lamps', 4, 60], ['Overcast sky', 2, 40], ['Studio softboxes', 3, 25], ['Sun and sky', 8, 50000]];
-const S = { img: null, det: null, hdr: null, name: 'probe', hybrid: false, mode: 'result', sel: 0, map: null, pw: 0, ph: 0, pick: null, lit: null, shadow: null, meas: null, sunPick: false, sunPt: null, plate: null, lens: { A: [], B: [], draw: null, pend: null, exif: null, dof: [], dofPick: false } };
+const S = { img: null, det: null, hdr: null, name: 'probe', hybrid: false, mode: 'result', sel: 0, map: null, pw: 0, ph: 0, pick: null, lit: null, shadow: null, meas: null, sunPick: false, sunPt: null, sfs: { on: false, pts: [], triples: [], res: null }, plate: null, lens: { A: [], B: [], draw: null, pend: null, exif: null, dof: [], dofPick: false } };
 const view = $('view'), ctx = view.getContext('2d'), marks = $('marks');
 let dl; // downloads namespace, if the host offers one
 
@@ -1120,7 +1218,7 @@ async function fresh() {
   $('wrap').checked = Math.abs(w / h - 2) < 0.05;
   const ma = Math.max(4, Math.round(w * h * 2e-5));
   $('minArea').max = Math.max(2000, ma * 4); $('minArea').value = ma;
-  S.sel = 0; S.sunPt = null; S.sunPick = false; $('sunOut').textContent = ''; syncLabels(); setupPreview(); lensInit();
+  S.sel = 0; S.sunPt = null; S.sunPick = false; S.sfs = { on: false, pts: [], triples: [], res: null }; $('shadowOut').textContent = ''; shadowUI(); $('sunOut').textContent = ''; syncLabels(); setupPreview(); lensInit();
   await detect(true);
 }
 
@@ -1183,6 +1281,14 @@ function drawMarks() {
     lensSvg += S.lens.dof.map((p, i) => `<circle cx="${p.x * sx}" cy="${p.y * sx}" r="6" fill="none" stroke="#ff5a36" stroke-width="2"/><text x="${p.x * sx + 9}" y="${p.y * sx + 4}" font-size="12" font-weight="600" fill="#fff" stroke="#000" stroke-width="3" paint-order="stroke" font-family="Inter,sans-serif">${i + 1}</text>`).join('');
     if (S.lens.pend) lensSvg += `<circle cx="${S.lens.pend[0] * sx}" cy="${S.lens.pend[1] * sx}" r="5" fill="${S.lens.draw === 'A' ? '#ffd21f' : '#5ad1ff'}"/>`;
   }
+  // shadow taps: base -> top (the object), top -> tip (the sun ray)
+  const dot = (p, t, c) => `<circle cx="${p[0] * sx}" cy="${p[1] * sx}" r="4" fill="${c}" stroke="#000" stroke-width="1"/><text x="${p[0] * sx + 6}" y="${p[1] * sx - 6}" font-size="11" font-weight="600" fill="#fff" stroke="#000" stroke-width="3" paint-order="stroke" font-family="Inter,sans-serif">${t}</text>`;
+  const ln = (p, q, c, dash) => `<line x1="${p[0] * sx}" y1="${p[1] * sx}" x2="${q[0] * sx}" y2="${q[1] * sx}" stroke="${c}" stroke-width="2"${dash ? ' stroke-dasharray="5 4"' : ''}/>`;
+  for (const [i, t] of [...S.sfs.triples, S.sfs.pts].entries()) {
+    if (t[1]) lensSvg += ln(t[0], t[1], '#5ad1ff'); if (t[2]) lensSvg += ln(t[1], t[2], '#ffd21f', true);
+    t.forEach((p, k) => { lensSvg += dot(p, ['base', 'top', 'shadow'][k] + (S.sfs.triples.length + (S.sfs.pts.length ? 1 : 0) > 1 ? ' ' + (i + 1) : ''), ['#5ad1ff', '#5ad1ff', '#ffd21f'][k]); });
+  }
+  if (S.sfs.res && S.sfs.res.pixel) { const p = S.sfs.res.pixel; lensSvg += `<circle cx="${p[0] * sx}" cy="${p[1] * sx}" r="12" fill="none" stroke="#ffd21f" stroke-width="2.5"/><circle cx="${p[0] * sx}" cy="${p[1] * sx}" r="3" fill="#ffd21f"/>`; }
   if (!S.det) { marks.innerHTML = lensSvg; return; }
   const pr = Math.max(3, S.img.w * 0.004) * sx;
   const patchMark = (p, t, col) => p ? `<circle cx="${p[0] * sx}" cy="${p[1] * sx}" r="${Math.max(6, pr)}" fill="none" stroke="${col}" stroke-width="2"/><text x="${p[0] * sx}" y="${p[1] * sx - Math.max(6, pr) - 4}" text-anchor="middle" font-size="12" font-weight="600" fill="${col}" stroke="#000" stroke-width="3" paint-order="stroke" font-family="Inter,sans-serif">${t}</text>` : '';
@@ -1288,8 +1394,161 @@ function applySun() {
   $('sunOut').textContent = `Sun set as light ${L.id}: a ${(2 * r).toFixed(0)} px disc, the sun's real 0.53° at this ${pano ? 'panorama width' : `lens (${(+$('hfov').value).toFixed(0)}° FOV)`}. It gets the brightest value; the glare around it stays as dimmer light.` +
     (L.painted ? ' Nothing is blown out there, so the disc is painted in: check the spot is right.' : '') + (pano || S.lens.A.length || S.lens.exif ? '' : ' Set the lens (step 2) first for the right size.');
 }
-function sunUI() { $('sunPick').textContent = S.sunPick ? 'Tap the sun…' : S.sunPt ? 'Point out the sun again' : 'Point out the sun'; $('sunPick').classList.toggle('go', S.sunPick); }
+function sunUI() { if (typeof shadowUI === 'function') shadowUI(); $('sunPick').textContent = S.sunPick ? 'Tap the sun…' : S.sunPt ? 'Point out the sun again' : 'Point out the sun'; $('sunPick').classList.toggle('go', S.sunPick); }
 $('sunPick').onclick = () => { if (!S.det) return; S.sunPick = !S.sunPick; S.pick = null; S.lens.draw = null; S.lens.dofPick = false; sunUI(); };
+
+// ---------- AI fill round trip ----------
+const aiGrow = () => Math.max(4, Math.round(S.plate.pw * 0.004));
+$('aiExport').onclick = async () => {
+  if (!S.plate) return; busy(true);
+  try {
+    const { pw, ph } = S.plate, base = S.plate.name;
+    await save(base + '_ai_guide.png', await HH.encodePNG(pw, ph, new Uint8Array(S.plate.real.buffer.slice(0)), {}));
+    await save(base + '_ai_mask.png', await HH.encodePNG(pw, ph, HH.outpaintMask(S.plate.inside, pw, ph, aiGrow()), {}));
+    $('aiOut').textContent = `Saved ${base}_ai_guide.png and ${base}_ai_mask.png (${pw}×${ph}, 2:1). In the outpainting tool, keep the 2:1 equirectangular layout and fill the white area of the mask.`;
+  } finally { busy(false); }
+};
+$('aiLoad').onclick = () => $('aiFile').click();
+$('aiFile').onchange = async () => {
+  const f = $('aiFile').files[0]; $('aiFile').value = ''; if (!f || !S.plate) return;
+  busy(true);
+  try {
+    const bmp = await createImageBitmap(f), r = bmp.width / bmp.height;
+    if (Math.abs(r - 2) > 0.05) { $('aiOut').textContent = `That image is ${bmp.width}×${bmp.height}, not a 2:1 panorama. Export it from the AI tool as equirectangular 2:1.`; return; }
+    const { pw, ph } = S.plate, c = document.createElement('canvas'); c.width = pw; c.height = ph;
+    const cx = c.getContext('2d', { willReadFrequently: true }); cx.imageSmoothingQuality = 'high'; cx.drawImage(bmp, 0, 0, pw, ph);
+    const ai = cx.getImageData(0, 0, pw, ph).data;
+    let merged; await later(() => { merged = $('aiMerge').checked ? HH.mergeReal(ai, S.plate.real, S.plate.inside, pw, ph, aiGrow()) : new Uint8ClampedArray(ai); });
+    S.img = { w: pw, h: ph, data: merged }; S.plate.ai = true;
+    $('aiOut').textContent = `Loaded ${f.name} (${bmp.width}×${bmp.height}${bmp.width < pw ? `, scaled up to ${pw}×${ph}` : ''}). ${$('aiMerge').checked ? 'Your real pixels are back in place; ' : 'Used as is; '}lights are detected on the full panorama. Check the AI area with the exposure slider: it can invent or drop light sources.`;
+    await fresh();
+  } catch (e) { $('aiOut').textContent = 'Could not read that image: ' + e.message; }
+  finally { busy(false); }
+};
+
+// ---------- prompt suggestion ----------
+/* Describe the real frame (what the AI must continue) from its pixels, and give the key light's exact direction,
+   which an AI can only guess from the photo. Directions use the probe's layout: the camera looks at the centre. */
+function frameStats() {
+  const { pw, ph, real, inside } = S.plate, S2L = HH.S2L;
+  const names = [['red', 330, 20], ['orange', 20, 45], ['yellow', 45, 58], ['green', 58, 165], ['teal', 165, 195], ['blue', 195, 255], ['purple', 255, 290], ['pink', 290, 330]];
+  const buck = {}, pos = {}; let n = 0, sky = 0, skySat = 0, skyN = 0, green = 0, rS = 0, bS = 0, lumS = 0, clip = 0;
+  let x0 = pw, x1 = 0, y0 = ph, y1 = 0;
+  for (let y = 0; y < ph; y += 2) for (let x = 0; x < pw; x += 2) {
+    const p = y * pw + x; if (!inside[p]) continue;
+    if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+  }
+  for (let y = y0; y <= y1; y += 2) for (let x = x0; x <= x1; x += 2) {
+    const p = y * pw + x; if (!inside[p]) continue; n++;
+    const j = p * 4, r = real[j], g = real[j + 1], b = real[j + 2], mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+    const sat = mx ? (mx - mn) / mx : 0, v = mx / 255, above = y < ph / 2;
+    if (mn >= 245) { clip++; if (above) sky++; continue; }
+    lumS += 0.2126 * S2L[r] + 0.7152 * S2L[g] + 0.0722 * S2L[b]; rS += S2L[r]; bS += S2L[b];
+    let hue = 0;
+    if (mx > mn) { const d = mx - mn; hue = mx === r ? 60 * (((g - b) / d) % 6) : mx === g ? 60 * ((b - r) / d + 2) : 60 * ((r - g) / d + 4); if (hue < 0) hue += 360; }
+    const isSky = above && v > 0.55 && ((hue >= 185 && hue <= 250 && sat > 0.12) || sat < 0.12 && v > 0.8);
+    if (isSky) { sky++; skySat += sat; skyN++; continue; }
+    if (hue >= 58 && hue < 165 && sat > 0.18) green++;
+    let key = 'neutral';
+    if (sat > 0.25 && v > 0.15) key = names.find(([, lo, hi]) => lo > hi ? (hue >= lo || hue < hi) : (hue >= lo && hue < hi))[0];
+    else key = v > 0.75 ? 'white' : v > 0.3 ? 'grey' : 'dark';
+    buck[key] = (buck[key] || 0) + 1;
+    const fx = (x - x0) / Math.max(1, x1 - x0), fy = (y - y0) / Math.max(1, y1 - y0);
+    const q = (fy < 0.33 ? 'top' : fy > 0.66 ? 'bottom' : 'middle') + ' ' + (fx < 0.33 ? 'left' : fx > 0.66 ? 'right' : 'centre');
+    (pos[key] = pos[key] || {})[q] = (pos[key][q] || 0) + 1;
+  }
+  const where = k => { const e = Object.entries(pos[k] || {}).sort((a, b) => b[1] - a[1])[0]; return e ? e[0].replace('middle centre', 'centre').replace('middle ', '') : ''; };
+  const colours = Object.entries(buck).filter(([k, c]) => c / n > 0.06 && !['neutral'].includes(k)).sort((a, b) => b[1] - a[1]).slice(0, 4)
+    .map(([k, c]) => ({ k, share: c / n, where: where(k) }));
+  return { sky: sky / n, skySat: skyN ? skySat / skyN : 0, green: green / n, clip: clip / n, warmth: bS > 0 ? rS / bS : 1, lum: lumS / Math.max(1, n - clip), colours };
+}
+function keyDirection() {
+  if (!S.det) return null;
+  const L = S.det.lights.find(l => l.role === 'key' || l.role === 'starburst'); if (!L) return null;
+  const { w, h } = S.img, u = (L.cx + 0.5) / w, v = (L.cy + 0.5) / h;
+  const az = 360 * (0.5 - u), el = 90 - 180 * v;           // + = left of the camera's view, degrees above the horizon
+  return { az: ((az + 540) % 360) - 180, el, sun: !!L.sun || L.role === 'starburst' };
+}
+function suggestPrompt(kind) {
+  const st = frameStats(), sun = keyDirection(), outdoor = st.sky > 0.04 || (sun && sun.sun);
+  const parts = [];
+  // the scene
+  const sunlit = (sun && sun.sun) || st.clip > 0.05;
+  let scene = outdoor ? 'Outdoor scene' : 'Interior scene';
+  if (outdoor) {
+    const skyWord = st.sky < 0.04 ? '' : st.skySat > 0.3 ? 'a clear blue sky' : sunlit ? 'a bright, sunlit sky' : st.skySat > 0.12 ? 'a bright, slightly hazy sky' : 'a bright overcast sky';
+    if (st.green > 0.2) scene += `, dense green foliage overhead and around${skyWord ? `, ${skyWord} showing through the leaves` : ''}`;
+    else if (skyWord) scene += ` under ${skyWord}`;
+  } else scene += st.lum > 0.25 ? ', brightly lit' : ', dim, lit by practical lights';
+  const word = c => {
+    const big = c.share > 0.08;
+    if (c.k === 'green') return 'green foliage';
+    if (c.k === 'dark') return 'deep shade';
+    if (c.k === 'grey') return 'grey surfaces';
+    if (c.k === 'white') return 'bright highlights';
+    if (c.k === 'yellow' && st.green > 0.2) return 'sunlit yellow-green leaves';
+    return `${big ? 'a large ' : 'a '}${c.k} surface`;
+  };
+  // merge red and pink (one object is often split across them), then describe what the AI must continue
+  const cols = st.colours.slice();
+  const red = cols.find(c => c.k === 'red'), pink = cols.find(c => c.k === 'pink');
+  if (red && pink) { red.share += pink.share; cols.splice(cols.indexOf(pink), 1); }
+  const extra = cols.filter(c => !(c.k === 'green' && st.green > 0.2) && c.k !== 'dark').slice(0, 3).map(c => `${word(c)} (${c.where} of the photo)`);
+  if (extra.length) scene += `; the photo also shows ${extra.join(', ')}`;
+  parts.push(scene + '.');
+  // the light
+  const warm = st.warmth > 1.25 ? 'warm' : st.warmth < 0.85 ? 'cool' : 'neutral';
+  if (sun) {
+    const side = Math.abs(sun.az) < 10 ? 'straight ahead of the camera' : Math.abs(sun.az) > 150 ? 'behind the camera' : `${Math.round(Math.abs(sun.az))}° to the ${sun.az > 0 ? 'left' : 'right'} of the camera's view`;
+    const height = sun.el < 8 ? 'just above the horizon (sunrise or sunset light)' : sun.el < 25 ? `low, about ${Math.round(sun.el)}° above the horizon (golden-hour light)` : sun.el < 55 ? `about ${Math.round(sun.el)}° above the horizon` : `high, about ${Math.round(sun.el)}° up (midday light)`;
+    parts.push(`${sun.sun ? 'The sun' : 'The main light'} is ${side}, ${height}, giving ${warm} light and shadows falling away from it.`);
+  } else parts.push(`${warm[0].toUpperCase() + warm.slice(1)} ${outdoor ? 'daylight' : 'light'}, matching the photo.`);
+  const describe = parts.join(' ');
+  const geo = 'Seamless 360° equirectangular panorama, 2:1, with a straight level horizon across the full width, left and right edges joining seamlessly, and a clean top and bottom.';
+  const neg = 'Avoid: people, text, watermarks, a curved horizon, a visible seam, vignetting, fisheye distortion.';
+  if (kind === 'photoshop') return `Continuation of the same scene. ${describe}`;
+  if (kind === 'chatgpt') return `This image is a 2:1 equirectangular 360° panorama. Keep the photo in the centre exactly as it is and fill all the remaining area with a natural continuation of the same place, continuing anything cut off at the photo's edges. ${describe} ${geo} ${neg}`;
+  return `${geo} ${describe} Continue the photo in the centre unchanged, extending anything cut off at its edges. ${neg}`;
+}
+$('aiPrompt').onclick = () => {
+  if (!S.plate) return;
+  $('aiText').value = suggestPrompt($('aiFor').value); $('aiText').hidden = false; $('aiCopyRow').hidden = false;
+  $('aiPromptNote').textContent = keyDirection() ? '' : 'Tip: point out the sun (step 4) first, and the prompt gets its exact direction.';
+};
+$('aiFor').addEventListener('change', () => { if (!$('aiText').hidden) $('aiPrompt').click(); });
+$('aiCopy').onclick = async () => {
+  try { await navigator.clipboard.writeText($('aiText').value); $('aiPromptNote').textContent = 'Copied.'; }
+  catch (e) { $('aiText').select(); $('aiPromptNote').textContent = 'Select the text and copy it with Ctrl+C.'; }
+};
+
+// ---------- sun from shadows ----------
+const panoNow = () => S.img && Math.abs(S.img.w / S.img.h - 2) < 0.05;
+function shadowUI() {
+  const b = $('shadowPick'), on = S.sfs.on, n = S.sfs.triples.length + 1, step = ['its base on the ground', 'a point straight above it', "that point's shadow tip"][S.sfs.pts.length];
+  b.textContent = on ? `Object ${n}: tap ${step}… (tap here to stop)` : S.sfs.triples.length ? 'Add another object' : 'Find the sun from shadows';
+  b.classList.toggle('go', on); b.disabled = !panoNow() || S.hybrid;
+  $('shadowPlace').disabled = !(S.sfs.res && S.sfs.res.dir);
+}
+function solveShadows() {
+  const r = HH.sunFromShadows(S.sfs.triples, S.img.w, S.img.h); S.sfs.res = r;
+  const bad = r.results.map((x, i) => x.error ? `object ${i + 1}: ${x.error}` : null).filter(Boolean);
+  if (!r.dir) { $('shadowOut').textContent = r.error; return; }
+  const az = r.az, side = Math.abs(az) < 5 ? 'straight ahead' : Math.abs(az) > 175 ? 'behind the camera' : `${Math.abs(az).toFixed(0)}° to the ${az > 0 ? 'left' : 'right'} of straight ahead`;
+  $('shadowOut').textContent = `Sun about ${r.el.toFixed(1)}° above the horizon, ${side}, from ${r.used} object${r.used > 1 ? 's' : ''}` +
+    (r.spread != null ? `; they agree within ${r.spread.toFixed(1)}°${r.spread > 8 ? ' (loose: check the taps, or the shadows in the image disagree)' : ''}` : '') + '.' +
+    (bad.length ? ' Skipped ' + bad.join('; ') : '');
+}
+$('shadowPick').onclick = () => {
+  if (!panoNow()) return;
+  S.sfs.on = !S.sfs.on; if (!S.sfs.on) S.sfs.pts = [];
+  S.sunPick = false; S.pick = null; S.lens.draw = null; S.lens.dofPick = false; shadowUI(); drawMarks();
+};
+$('shadowClear').onclick = () => { S.sfs = { on: false, pts: [], triples: [], res: null }; $('shadowOut').textContent = ''; shadowUI(); drawMarks(); };
+$('shadowPlace').onclick = async () => {
+  const r = S.sfs.res; if (!r || !r.dir || !S.det) return;
+  S.sfs.on = false; S.sunPt = [r.pixel[0], r.pixel[1]]; busy(true);
+  await later(() => applySun()); await rebuild(); busy(false); sunUI(); shadowUI(); drawMarks();
+};
 
 // ---------- lens & framing ----------
 const D2R = Math.PI / 180, R2D = 180 / Math.PI;
@@ -1303,9 +1562,9 @@ function lensInit() {
 }
 function lensUI() {
   const pano = looksPano() && !S.plate, ex = S.lens.exif;
-  $('lensNote').textContent = S.plate ? `Showing the frame placed in a 360° probe (${Math.round(S.plate.coverage * 100)}% of the sphere is real image, the rest is filled).`
+  $('lensNote').textContent = S.plate ? `Showing the frame placed in a 360° probe (${Math.round(S.plate.coverage * 100)}% of the sphere is real image, the rest is ${S.plate.ai ? 'AI-filled' : 'filled'}).`
     : pano ? 'This image is already a 360° panorama, so no lens is needed.' : 'A normal photo or film frame. Estimate its lens, then place it in a 360° probe so lights get their real directions.';
-  $('lensBody').hidden = !!S.plate || pano || S.hybrid; $('backPlate').hidden = !S.plate;
+  $('lensBody').hidden = !!S.plate || pano || S.hybrid; $('backPlate').hidden = !S.plate; $('aiFill').hidden = !S.plate;
   $('exifLine').textContent = ex ? `EXIF: ${[ex.make, ex.model].filter(Boolean).join(' ')} ${ex.f35 ? ex.f35 + ' mm (35 mm equivalent), used below. Assumes the frame is not cropped.' : (ex.fmm ? ex.fmm.toFixed(1) + ' mm, but no sensor size, so it cannot set the FOV.' : '')}` : 'No lens data in the file (EXIF).';
   const lab = (k, n) => S.lens.draw === k ? (S.lens.pend ? 'Tap the line end…' : 'Tap a line start…') : `Lines along ${k}${n ? ` (${n})` : ''}`;
   $('drawA').textContent = lab('A', S.lens.A.length); $('drawB').textContent = lab('B', S.lens.B.length);
@@ -1377,7 +1636,7 @@ $('toPano').onclick = async () => {
   const { w } = S.img, f = w / 2 / Math.tan(Math.min(170, Math.max(5, +$('hfov').value || 60)) * D2R / 2);
   const cam = { f, pitch: (+$('pitch').value || 0) * D2R, roll: (+$('roll').value || 0) * D2R };
   let pano; await later(() => { pano = HH.plateToPano(S.img, cam, { fill: $('fill').value, maxW: 8192 }); });
-  S.plate = { img: S.img, name: S.name, coverage: pano.coverage, lens: S.lens };
+  S.plate = { img: S.img, name: S.name, coverage: pano.coverage, lens: S.lens, inside: pano.inside, real: pano.data.slice(), pw: pano.w, ph: pano.h, ai: false };
   S.img = { w: pano.w, h: pano.h, data: pano.data }; S.name = S.plate.name + '_probe';
   $('srcNote').textContent += ` Placed in a ${pano.w}×${pano.h} probe.`;
   await fresh(); busy(false);
@@ -1470,6 +1729,11 @@ view.addEventListener('click', e => {
     if (e.error) $('dofOut').textContent = e.error;
     else S.lens.dof.push({ x: e.x, y: e.y, width: e.width, d: null, auto: true });
     dofUpdate(); lensUI(); drawMarks(); return;
+  }
+  if (S.sfs.on) {
+    S.sfs.pts.push([x, y]);
+    if (S.sfs.pts.length === 3) { S.sfs.triples.push(S.sfs.pts); S.sfs.pts = []; solveShadows(); }
+    shadowUI(); drawMarks(); return;
   }
   if (S.sunPick && S.det) {
     S.sunPick = false; S.sunPt = [x, y]; busy(true);
