@@ -75,11 +75,11 @@ button:disabled{opacity:.45;cursor:default}
 .exports button{text-align:left;display:flex;justify-content:space-between;gap:10px;align-items:center}
 .exports small{color:var(--mute)}
 .note{font-size:13px;color:var(--mute);margin:0}
-.ask{position:absolute;top:12px;right:12px;width:min(340px,calc(100% - 24px));background:var(--bg);color:var(--ink);border-radius:10px;padding:16px;box-shadow:0 10px 40px #0007;display:none;gap:10px}
+.ask{background:var(--panel);color:var(--ink);border-radius:10px;padding:16px;box-shadow:0 0 0 2px var(--hot);display:none;gap:10px}
 .ask.on{display:grid}
 .ask h3{margin:0;font:600 17px/1.2 Archivo,Inter}
 .ask p{margin:0;font-size:14px;color:var(--mute)}
-@media(max-width:600px){.ask{position:static;width:auto;box-shadow:none;border:1px solid var(--line);margin-top:10px}}
+
 .empty{color:var(--mute);font-size:14px;margin:0}
 @media(prefers-reduced-motion:no-preference){section.card.want{animation:pulse 1.6s ease-in-out 2}@keyframes pulse{50%{box-shadow:0 0 0 6px #ff5a3640}}}
 </style>
@@ -96,16 +96,6 @@ button:disabled{opacity:.45;cursor:default}
       <svg id="marks" aria-hidden="true"></svg>
       <div class="busy" id="busy">Working…</div>
     </div>
-      <form class="ask" id="ask">
-        <h3 id="askTitle">How strong are the lights?</h3>
-        <p>Multipliers on 8-bit white (1.0). The dimmest detected light gets the low value, the brightest the high one, the rest fall between on a log scale.</p>
-        <div class="pair">
-          <label>Dimmest light<input type="number" id="askMin" min="1" step="any" inputmode="decimal"></label>
-          <label>Brightest light<input type="number" id="askMax" min="1" step="any" inputmode="decimal"></label>
-        </div>
-        <div class="chips" id="askChips"></div>
-        <button class="go" type="submit">Apply</button>
-      </form>
     <div class="bar">
       <div class="seg" role="group" aria-label="View">
         <button type="button" data-mode="result" aria-pressed="true">Result</button>
@@ -128,6 +118,17 @@ button:disabled{opacity:.45;cursor:default}
       <input type="file" id="file" accept="image/*" hidden>
       <p class="note" id="srcNote"></p>
     </section>
+
+        <form class="ask" id="ask">
+          <h3 id="askTitle">How strong are the lights?</h3>
+          <p>Multipliers on 8-bit white (1.0). The dimmest detected light gets the low value, the brightest the high one, the rest fall between on a log scale.</p>
+          <div class="pair">
+            <label>Dimmest light<input type="number" id="askMin" min="1" step="any" inputmode="decimal"></label>
+            <label>Brightest light<input type="number" id="askMax" min="1" step="any" inputmode="decimal"></label>
+          </div>
+          <div class="chips" id="askChips"></div>
+          <div class="chips"><button class="go" type="submit">Apply</button><button type="button" id="askSkip">Not now</button></div>
+        </form>
 
     <section class="card" id="lensCard">
       <h2><i>2</i>Lens &amp; framing</h2>
@@ -1232,12 +1233,14 @@ function openAsk() {
   $('askTitle').textContent = `Found ${n} light${n === 1 ? '' : 's'}. How strong are they?` + (st ? ` Light ${st.id} has a starburst, so it is set as the brightest.` : '');
   $('askMin').value = $('min').value; $('askMax').value = $('max').value;
   $('ask').classList.add('on'); $('strCard').classList.add('want');
+  if (window.matchMedia('(max-width:900px)').matches) $('ask').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 }
 $('ask').addEventListener('submit', e => {
   e.preventDefault();
   $('min').value = $('askMin').value || 1; $('max').value = $('askMax').value || $('min').value;
   $('ask').classList.remove('on'); $('strCard').classList.remove('want'); rebuild();
 });
+$('askSkip').onclick = () => { $('ask').classList.remove('on'); $('strCard').classList.remove('want'); };
 chips($('askChips'), p => { $('askMin').value = p[1]; $('askMax').value = p[2]; });
 chips($('chips'), p => { $('min').value = p[1]; $('max').value = p[2]; rebuild(); });
 
