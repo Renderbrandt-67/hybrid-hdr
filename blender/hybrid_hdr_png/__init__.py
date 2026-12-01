@@ -170,12 +170,188 @@ def write_png_rgba(path, rgba, text=None):
         f.write(b"".join(parts))
 
 
+# ---------------------------------------------------------------- lights from an HDRI (pure numpy)
+# Measured in Cycles: a Sun lamp's strength equals the irradiance of a world disc (radiance x solid angle),
+# and an area light's radiance is power / (pi x area). So the HDRI's own numbers convert directly.
+
+def equirect_dirs(w, h):
+    """Unit directions (h, w, 3), top row first, Blender's equirect layout (centre faces +X, z up)."""
+    u = (np.arange(w) + 0.5) / w
+    v = (np.arange(h) + 0.5) / h
+    ph = 2 * np.pi * (0.5 - u)
+    lat = np.pi / 2 - np.pi * v
+    cl = np.cos(lat)[:, None]
+    return np.stack([cl * np.cos(ph)[None, :], cl * np.sin(ph)[None, :], np.repeat(np.sin(lat)[:, None], w, 1)], -1).astype(np.float32)
+
+
+def row_solid_angle(w, h):
+    lat = np.pi / 2 - np.pi * (np.arange(h) + 0.5) / h
+    return (2 * np.pi / w) * (np.pi / h) * np.cos(lat)
+
+
+def downsample(lin, max_w=2048):
+    h, w, _ = lin.shape
+    f = max(1, int(np.ceil(w / max_w)))
+    while (w % f) or (h % f):
+        f += 1
+        if f > w:
+            return lin, 1
+    return lin.reshape(h // f, f, w // f, f, 3).mean(axis=(1, 3)), f
+
+
+def find_lights(lin, thr, max_w=2048, max_lights=64):
+    """Connected areas brighter than thr (max channel), with energy E (rgb, = sum L dw), solid angle, direction.
+    Works on a box-downsampled copy (energy preserving); returns lights sorted by energy and the scale factor."""
+    sm, f = downsample(lin, max_w)
+    h, w, _ = sm.shape
+    mask = sm.max(2) > thr
+    lab = np.zeros((h, w), np.int32)
+    dirs = equirect_dirs(w, h)
+    dw = row_solid_angle(w, h)
+    lights, n = [], 0
+    ys, xs = np.nonzero(mask)
+    for y0, x0 in zip(ys, xs):
+        if lab[y0, x0]:
+            continue
+        n += 1
+        lab[y0, x0] = n
+        stack, pix = [(y0, x0)], []
+        while stack:
+            y, x = stack.pop()
+            pix.append((y, x))
+            for yy, xx in ((y - 1, x), (y + 1, x), (y, (x - 1) % w), (y, (x + 1) % w)):
+                if 0 <= yy < h and mask[yy, xx] and not lab[yy, xx]:
+                    lab[yy, xx] = n
+                    stack.append((yy, xx))
+        P = np.array(pix)
+        L = sm[P[:, 0], P[:, 1]]
+        W = dw[P[:, 0]][:, None]
+        E = (L * W).sum(0)
+        lum = (L * W) @ np.array([0.2126, 0.7152, 0.0722])
+        d = (dirs[P[:, 0], P[:, 1]] * lum[:, None]).sum(0)
+        d /= np.linalg.norm(d) + 1e-12
+        lights.append({"id": n, "pix": P, "E": E, "omega": float(W.sum()), "dir": d,
+                       "peak": float(L.max()), "radiance": E / max(W.sum(), 1e-12)})
+    lights.sort(key=lambda l: -float(l["E"] @ np.array([0.2126, 0.7152, 0.0722])))
+    return lights[:max_lights], lab, f
+
+
+def fill_lights(lin, lights, lab, f, thr):
+    """Replace each light's pixels (at full resolution) with the mean of a ring around it (capped at 1.0).
+    Returns the edited copy and a boolean mask of the pixels changed."""
+    out = lin.copy()
+    H, W, _ = lin.shape
+    h, w = lab.shape
+    changed = np.zeros((H, W), bool)
+    for L in lights:
+        P = L["pix"]
+        ring = []
+        for r in (2, 3, 4):
+            for dy, dx in ((-r, 0), (r, 0), (0, -r), (0, r), (-r, -r), (r, r), (-r, r), (r, -r)):
+                yy = np.clip(P[:, 0] + dy, 0, h - 1)
+                xx = (P[:, 1] + dx) % w
+                ok = lab[yy, xx] == 0
+                if ok.any():
+                    ring.append(lin[(yy[ok] * f + f // 2).clip(0, H - 1), (xx[ok] * f + f // 2).clip(0, W - 1)])
+        fill = np.median(np.concatenate(ring), 0) if ring else np.ones(3)
+        fill = np.minimum(fill, 1.0).astype(np.float32)
+        for y, x in P:
+            blk = (slice(y * f, (y + 1) * f), slice(x * f, (x + 1) * f))
+            m = lin[blk].max(2) > min(thr, 1.0)
+            out[blk][m] = fill
+            changed[blk] |= m
+    return out, changed
+
+
+def wall_distance(poly, dx, dy):
+    """Distance from the origin along the horizontal unit direction (dx, dy) to a convex room outline."""
+    best = math.inf
+    n = len(poly)
+    for i in range(n):
+        ax, ay = poly[i]
+        bx, by = poly[(i + 1) % n]
+        ex, ey = bx - ax, by - ay
+        den = dx * ey - dy * ex
+        if abs(den) < 1e-12:
+            continue
+        t = (ax * ey - ay * ex) / den
+        u = (ax * dy - ay * dx) / den
+        if t > 0 and -1e-9 <= u <= 1 + 1e-9:
+            best = min(best, t)
+    return best
+
+
+def scene_distance(d, scene):
+    """Distance along d (probe directions) to the measured ceiling, floor or walls; None if they don't bound it."""
+    t = []
+    cam_h, ceil, walls = scene.get("camera_height"), scene.get("ceiling"), scene.get("walls")
+    if d[2] > 1e-6 and ceil:
+        t.append(ceil / d[2])
+    if d[2] < -1e-6 and cam_h:
+        t.append(cam_h / -d[2])
+    hz = math.hypot(d[0], d[1])
+    if walls and len(walls) >= 3 and hz > 1e-6:
+        s = wall_distance(walls, d[0] / hz, d[1] / hz)
+        if math.isfinite(s):
+            t.append(s / hz)
+    return max(0.2, min(t)) if t else None
+
+
+def scene_planes(scene=None, room=6.0, ceiling=1.2, floor=1.6):
+    """Planes of the room as (n_in, c): points x on the plane satisfy n_in . x = c, with n_in pointing into the room."""
+    if scene:
+        P = []
+        if scene.get("ceiling"):
+            P.append((np.array([0, 0, -1.0]), -float(scene["ceiling"])))
+        if scene.get("camera_height"):
+            P.append((np.array([0, 0, 1.0]), -float(scene["camera_height"])))
+        walls = scene.get("walls") or []
+        for i in range(len(walls) if len(walls) >= 3 else 0):
+            a, b = np.array(walls[i], float), np.array(walls[(i + 1) % len(walls)], float)
+            e = b - a
+            n = np.array([e[1], -e[0], 0.0])
+            n /= np.linalg.norm(n) + 1e-12
+            if n[:2] @ (-a) < 0:
+                n = -n
+            P.append((n, float(n[:2] @ a)))
+        return P
+    h = room / 2
+    return [(np.array([0, 0, -1.0]), -ceiling), (np.array([0, 0, 1.0]), -floor),
+            (np.array([-1.0, 0, 0]), -h), (np.array([1.0, 0, 0]), -h), (np.array([0, -1.0, 0]), -h), (np.array([0, 1.0, 0]), -h)]
+
+
+def plane_hit(d, planes):
+    """First plane hit along the unit direction d: (t, n_in, c) or None."""
+    best = None
+    for n, c in planes:
+        den = n @ d
+        if den < -1e-6:
+            t = c / den
+            if t > 0 and (best is None or t < best[0]):
+                best = (t, n, c)
+    return best
+
+
+def room_distance(d, room, ceiling, floor):
+    """Distance along d from the camera to the walls, ceiling or floor of a box room around it."""
+    t = []
+    for i, half in ((0, room / 2), (1, room / 2)):
+        if abs(d[i]) > 1e-6:
+            t.append(half / abs(d[i]))
+    if d[2] > 1e-6:
+        t.append(ceiling / d[2])
+    elif d[2] < -1e-6:
+        t.append(floor / -d[2])
+    return max(0.3, min(t))
+
+
 # ---------------------------------------------------------------- Blender side
 
 try:
     import bpy
     from bpy.props import BoolProperty, EnumProperty, FloatProperty, StringProperty
     from bpy_extras.io_utils import ImportHelper, ExportHelper
+    from mathutils import Euler, Matrix, Vector
 except ImportError:  # allows the pure functions above to be used outside Blender
     bpy = None
 
@@ -211,6 +387,8 @@ if bpy is not None:
         img.pixels.foreach_set(px.ravel())
         img.update()
         img.pack()
+        if text.get("HybridHDRScene"):
+            img["hybrid_scene"] = text["HybridHDRScene"]
         return img, rng, float(lin.max()), int((rgba[..., 3] < 255).sum())
 
     def set_world_environment(context, img, strength):
@@ -321,6 +499,8 @@ if bpy is not None:
                 raise ValueError("No HybridHDR tag in this PNG. Turn on 'Decode untagged PNGs' to read it anyway.")
             rng = DEFAULT_RANGE
         img = bpy.data.images.load(path, check_existing=False)
+        if text.get("HybridHDRScene"):
+            img["hybrid_scene"] = text["HybridHDRScene"]
         img.colorspace_settings.name = "sRGB"
         img.alpha_mode = "CHANNEL_PACKED"   # keep RGB and alpha independent: no premultiply
         img.pack()
@@ -558,6 +738,249 @@ if bpy is not None:
                     return n.image
         return None
 
+
+    # ---------------- lights from the world HDRI ----------------
+    def world_source(context):
+        """Find the world's HDRI: the hybrid shader setup or a plain Environment Texture. Includes the probe rotation."""
+        world = context.scene.world
+        if not world or not world.node_tree:
+            return None
+        nt = world.node_tree
+        hyb = [n for n in nt.nodes if n.type == "TEX_IMAGE" and n.get("hybrid_hdr") and n.image]
+        rot = None
+        for n in nt.nodes:
+            if n.type == "MAPPING" and (n.get("hybrid_hdr") or any(l.to_node.type == "TEX_ENVIRONMENT" for l in n.outputs[0].links)):
+                rot = n.inputs["Rotation"].default_value
+        R = Euler(rot).to_matrix() if rot is not None else Matrix.Identity(3)
+        if hyb:
+            dec = next((n for n in nt.nodes if n.type == "GROUP" and n.node_tree and n.node_tree.name == DECODE_GROUP), None)
+            rng = dec.inputs["Range"].default_value if dec else DEFAULT_RANGE
+            return {"kind": "hybrid", "image": hyb[0].image, "range": rng, "R": R}
+        env = next((n for n in nt.nodes if n.type == "TEX_ENVIRONMENT" and n.image), None)
+        if env:
+            return {"kind": "float" if env.image.is_float else "byte", "image": env.image, "R": R}
+        return None
+
+    def read_world_hdr(src):
+        img = src["image"]
+        w, h = img.size
+        px = np.empty(w * h * 4, np.float32)
+        img.pixels.foreach_get(px)
+        px = px.reshape(h, w, 4)[::-1]
+        if src["kind"] == "hybrid":
+            lut = _srgb_to_linear_lut()
+            b = np.rint(px * 255).astype(np.uint8)
+            return decode_hybrid(b, src["range"]).astype(np.float32)
+        if src["kind"] == "byte":
+            return _srgb_to_linear_lut()[np.rint(px[..., :3] * 255).astype(np.uint8)]
+        return np.ascontiguousarray(px[..., :3])
+
+    def write_world_hdr(src, lin, changed):
+        img = src["image"]
+        w, h = img.size
+        px = np.empty(w * h * 4, np.float32)
+        img.pixels.foreach_get(px)
+        px = px.reshape(h, w, 4)
+        ch = changed[::-1]
+        new = lin[::-1]
+        if src["kind"] == "float":
+            px[..., :3][ch] = new[ch]
+        else:
+            px[..., :3][ch] = _linear_to_srgb8(np.minimum(new[ch], 1.0)) / 255.0
+            if src["kind"] == "hybrid":
+                px[..., 3][ch] = 1.0               # back to a plain 8-bit pixel
+        img.pixels.foreach_set(px.ravel())
+        img.update()
+        if img.packed_file or img.source == "GENERATED" or src["kind"] == "hybrid":
+            img.pack()
+
+    def to_world(src, d):
+        """Image direction -> world direction, undoing the probe's rotation (Mapping node)."""
+        return (src["R"].transposed() @ Vector(d)).normalized()
+
+    def _rig_collection(context, name):
+        col = bpy.data.collections.get(name)
+        if col:
+            for o in list(col.objects):
+                bpy.data.objects.remove(o, do_unlink=True)
+        else:
+            col = bpy.data.collections.new(name)
+            context.scene.collection.children.link(col)
+        return col
+
+    class WORLD_OT_hybrid_add_sun(bpy.types.Operator):
+        """Find the sun in the world HDRI and add a matching Sun lamp"""
+        bl_idname = "world.hybrid_hdr_add_sun"
+        bl_label = "Add Sun from HDRI"
+        bl_options = {"REGISTER", "UNDO"}
+        cutoff: FloatProperty(name="Cut-off", default=0.001, min=1e-6, max=0.5, precision=4,
+                              description="Pixels brighter than this fraction of the sun's peak count as the sun")
+        remove: BoolProperty(name="Remove sun from HDRI", default=True,
+                             description="Replace the sun's pixels in the world image with the sky around it, so it is not counted twice")
+
+        def execute(self, context):
+            src = world_source(context)
+            if not src:
+                self.report({"ERROR"}, "The world has no HDRI (Environment Texture or Hybrid HDR setup)")
+                return {"CANCELLED"}
+            lin = read_world_hdr(src)
+            peak = float(lin.max())
+            if peak <= 1.0:
+                self.report({"ERROR"}, "Nothing in this HDRI is brighter than white, so there is no sun to find")
+                return {"CANCELLED"}
+            thr = max(1.0, peak * self.cutoff)
+            lights, lab, f = find_lights(lin, thr, max_lights=8)
+            # the sun: the area with the highest mean radiance
+            sun = max(lights, key=lambda l: float(l["radiance"].max()))
+            E = sun["E"]
+            strength = float(E.max())
+            d = to_world(src, sun["dir"])
+            ld = bpy.data.lights.get("HDRI Sun") or bpy.data.lights.new("HDRI Sun", "SUN")
+            ld.energy = strength
+            ld.color = tuple(float(c) for c in E / E.max())
+            ld.angle = max(math.radians(0.53), 2 * math.sqrt(sun["omega"] / math.pi))
+            ob = bpy.data.objects.get("HDRI Sun")
+            if not ob:
+                ob = bpy.data.objects.new("HDRI Sun", ld)
+                context.scene.collection.objects.link(ob)
+            ob.data = ld
+            ob.rotation_mode = "QUATERNION"
+            ob.rotation_quaternion = d.to_track_quat("Z", "Y")      # a Sun shines along its -Z, so +Z points at the sun
+            if self.remove:
+                new, changed = fill_lights(lin, [sun], lab, f, thr)
+                write_world_hdr(src, new, changed)
+            el = math.degrees(math.asin(max(-1, min(1, d.z))))
+            self.report({"INFO"}, "Sun: strength %.1f W/m², %.1f° above the horizon, angle %.2f°%s" % (
+                strength, el, math.degrees(ld.angle), ", removed from the HDRI" if self.remove else ""))
+            return {"FINISHED"}
+
+    class WORLD_OT_hybrid_light_rig(bpy.types.Operator):
+        """Turn the bright areas of the world HDRI into area lights (lamps, windows, softboxes)"""
+        bl_idname = "world.hybrid_hdr_light_rig"
+        bl_label = "Build Light Rig from HDRI"
+        bl_options = {"REGISTER", "UNDO"}
+        threshold: FloatProperty(name="Brighter than", default=2.0, min=1.0, soft_max=100,
+                                 description="Areas brighter than this multiple of white become lights")
+        max_lights: bpy.props.IntProperty(name="Max lights", default=12, min=1, max=64)
+        placement: EnumProperty(name="Placement", default="AUTO", items=[
+            ("AUTO", "Auto", "Use the scene scale saved in the hybrid PNG (camera height, ceiling, room outline); otherwise a box room"),
+            ("ROOM", "Room", "Lights on the walls, ceiling and floor of a box room around the camera"),
+            ("SPHERE", "Sphere", "Lights on a sphere around the camera (far away = closest match to the HDRI)")])
+        room_size: FloatProperty(name="Room width", default=6.0, min=0.5, unit="LENGTH")
+        ceiling: FloatProperty(name="Ceiling above camera", default=1.2, min=0.1, unit="LENGTH")
+        floor: FloatProperty(name="Camera height", default=1.6, min=0.1, unit="LENGTH")
+        radius: FloatProperty(name="Sphere radius", default=10.0, min=0.5, unit="LENGTH")
+        remove: BoolProperty(name="Remove lights from HDRI", default=True)
+
+        def draw(self, context):
+            l = self.layout
+            for p in ("threshold", "max_lights", "placement"):
+                l.prop(self, p)
+            if self.placement in ("ROOM", "AUTO"):
+                if self.placement == "AUTO":
+                    l.label(text="Box room below is used only where the file has no scene scale")
+                for p in ("room_size", "ceiling", "floor"):
+                    l.prop(self, p)
+            else:
+                l.prop(self, "radius")
+            l.prop(self, "remove")
+
+        def execute(self, context):
+            src = world_source(context)
+            if not src:
+                self.report({"ERROR"}, "The world has no HDRI (Environment Texture or Hybrid HDR setup)")
+                return {"CANCELLED"}
+            lin = read_world_hdr(src)
+            lights, lab, f = find_lights(lin, self.threshold, max_lights=self.max_lights)
+            if not lights:
+                self.report({"WARNING"}, "Nothing brighter than %.1f× white in this HDRI" % self.threshold)
+                return {"CANCELLED"}
+            scene = None
+            if self.placement == "AUTO":
+                try:
+                    import json
+                    raw = src["image"].get("hybrid_scene")
+                    scene = json.loads(raw) if raw else None
+                except Exception:
+                    scene = None
+            col = _rig_collection(context, "HDRI Light Rig")
+            h, w = lab.shape
+            used_scene = 0
+            dirs = equirect_dirs(w, h)
+            for i, L in enumerate(lights, 1):
+                d_img = L["dir"]
+                d = to_world(src, d_img)
+                P = L["pix"]
+                pd = dirs[P[:, 0], P[:, 1]]
+                rad = L["radiance"]
+                ld = bpy.data.lights.new("HDRI Light %d" % i, "AREA")
+                ld.shape = "RECTANGLE"
+                ld.color = tuple(float(c) for c in rad / rad.max())
+                hit = None
+                if self.placement != "SPHERE":
+                    planes = scene_planes(scene) if scene else scene_planes(None, self.room_size, self.ceiling, self.floor)
+                    hit = plane_hit(np.asarray(d_img, float), planes)
+                    used_scene += bool(scene and hit)
+                if hit:
+                    # mounted flat on the surface: the footprint of the light's pixels on that plane
+                    t0, n_in, c = hit
+                    den = pd @ n_in
+                    ok = den < -1e-6
+                    tk = c / den[ok]
+                    hits = pd[ok] * tk[:, None]
+                    dwk = row_solid_angle(w, h)[P[ok, 0]]
+                    area_true = float((dwk * tk ** 2 / np.abs(den[ok])).sum())
+                    e1 = np.cross(n_in, [0, 0, 1.0]) if abs(n_in[2]) < 0.9 else np.array([1.0, 0, 0])
+                    e1 /= np.linalg.norm(e1)
+                    e2 = np.cross(n_in, e1)
+                    uv = np.stack([hits @ e1, hits @ e2], 1)
+                    m = uv.mean(0)
+                    ev, evec = np.linalg.eigh(np.cov((uv - m).T) + 1e-12 * np.eye(2))
+                    ax = evec[:, ::-1]
+                    q = (uv - m) @ ax
+                    ext = np.maximum(q.max(0) - q.min(0), 1e-3)
+                    k = math.sqrt(area_true / (ext[0] * ext[1]))
+                    sx, sy = ext * k
+                    ctr2 = m + ax @ ((q.max(0) + q.min(0)) / 2)
+                    centre = e1 * ctr2[0] + e2 * ctr2[1] + n_in * c       # back onto the plane
+                    xa = e1 * ax[0, 0] + e2 * ax[1, 0]
+                    za = -n_in                                             # emits along -Z = into the room
+                    ya = np.cross(za, xa)
+                    Rm = Matrix((tuple(xa), tuple(ya), tuple(za))).transposed()
+                    rotq = (src["R"].transposed() @ Rm).to_quaternion()
+                    loc = src["R"].transposed() @ Vector(tuple(centre))
+                    area = float(sx * sy)
+                    ld.size, ld.size_y = float(sx), float(sy)
+                else:
+                    t = self.radius if self.placement == "SPHERE" else room_distance(d_img, self.room_size, self.ceiling, self.floor)
+                    up = np.array([0, 0, 1.0])
+                    ex = np.cross(up, d_img); ex = ex / (np.linalg.norm(ex) + 1e-9) if np.linalg.norm(ex) > 1e-6 else np.array([1.0, 0, 0])
+                    ey = np.cross(d_img, ex)
+                    px_ang = math.pi / h
+                    a = pd @ ex; b = pd @ ey
+                    wa = max(px_ang, float(a.max() - a.min()) + px_ang)
+                    ha = max(px_ang, float(b.max() - b.min()) + px_ang)
+                    k = math.sqrt(L["omega"] / (wa * ha))
+                    ld.size, ld.size_y = t * wa * k, t * ha * k
+                    area = ld.size * ld.size_y
+                    loc = d * t
+                    rotq = d.to_track_quat("Z", "Y")                      # facing the camera
+                ld.energy = float(math.pi * area * rad.max())             # radiance = power / (pi x area)
+                ob = bpy.data.objects.new(ld.name, ld)
+                col.objects.link(ob)
+                ob.location = loc
+                ob.rotation_mode = "QUATERNION"
+                ob.rotation_quaternion = rotq
+            if self.remove:
+                new, changed = fill_lights(lin, lights, lab, f, self.threshold)
+                write_world_hdr(src, new, changed)
+            how = ("scene scale from the file for %d of them" % used_scene) if scene else ("box room" if self.placement != "SPHERE" else "sphere")
+            if self.placement == "AUTO" and not scene:
+                how = "box room; no scene scale in this file"
+            self.report({"INFO"}, "Built %d area lights (%s)%s" % (len(lights), how,
+                                                                    ", removed from the HDRI" if self.remove else ""))
+            return {"FINISHED"}
+
     class WORLD_PT_hybrid_hdr(bpy.types.Panel):
         bl_label = "Hybrid HDR PNG"
         bl_space_type = "PROPERTIES"
@@ -570,6 +993,10 @@ if bpy is not None:
             col.operator(IMPORT_OT_hybrid_hdr.bl_idname, text="Load Hybrid PNG as Environment", icon="WORLD")
             col.operator(EXPORT_OT_hybrid_hdr.bl_idname, text="Save Environment as Hybrid PNG", icon="EXPORT")
             col.operator(EXPORT_OT_hybrid_hdr_batch.bl_idname, text="Batch Convert Folder", icon="FILE_FOLDER")
+            col = self.layout.column(align=True)
+            col.label(text="Lights from HDRI")
+            col.operator(WORLD_OT_hybrid_add_sun.bl_idname, text="Add Sun from HDRI", icon="LIGHT_SUN")
+            col.operator(WORLD_OT_hybrid_light_rig.bl_idname, text="Build Light Rig", icon="LIGHT_AREA")
 
     def _menu_import(self, context):
         self.layout.operator(IMPORT_OT_hybrid_hdr.bl_idname, text="Hybrid HDR PNG (.png)")
@@ -578,7 +1005,8 @@ if bpy is not None:
         self.layout.operator(EXPORT_OT_hybrid_hdr.bl_idname, text="Hybrid HDR PNG (.png)")
         self.layout.operator(EXPORT_OT_hybrid_hdr_batch.bl_idname, text="Hybrid HDR PNG, batch convert folder")
 
-    _classes = (IMPORT_OT_hybrid_hdr, EXPORT_OT_hybrid_hdr, EXPORT_OT_hybrid_hdr_batch, WORLD_PT_hybrid_hdr)
+    _classes = (IMPORT_OT_hybrid_hdr, EXPORT_OT_hybrid_hdr, EXPORT_OT_hybrid_hdr_batch,
+                WORLD_OT_hybrid_add_sun, WORLD_OT_hybrid_light_rig, WORLD_PT_hybrid_hdr)
 
     def register():
         for c in _classes:

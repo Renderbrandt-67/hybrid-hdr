@@ -261,8 +261,33 @@ button:disabled{opacity:.45;cursor:default}
       <button type="button" class="go" id="measApply" disabled>Apply to light</button>
     </section>
 
+    <section class="card" id="scaleCard">
+      <h2><i>6</i>Scene scale</h2>
+      <p class="note">For indoor scenes and the Blender light rig. Saved inside the hybrid PNG, so Build Light Rig in Blender puts each lamp on the real ceiling or wall at the right distance. Works on a 360° panorama.</p>
+      <div class="pair">
+        <label>Camera height (m)<input type="number" id="camH2" min="0.05" step="any" value="1.6" inputmode="decimal"></label>
+        <label>Known object<select id="objKind">
+          <option value="2.03">Door (2.03 m)</option>
+          <option value="0.91">Kitchen counter (0.91 m)</option>
+          <option value="0.75">Table (0.75 m)</option>
+          <option value="0.45">Chair seat (0.45 m)</option>
+          <option value="1.75">Person (1.75 m)</option>
+          <option value="other">Other…</option>
+        </select></label>
+      </div>
+      <label id="objOtherRow" hidden>Object height (m)<input type="number" id="objOther" min="0.05" step="any" value="1.0" inputmode="decimal"></label>
+      <button type="button" id="objPick">Measure camera height from the object</button>
+      <div class="pair">
+        <button type="button" id="floorPick">Trace floor edges</button>
+        <button type="button" id="ceilPick">Trace ceiling edges</button>
+      </div>
+      <p class="note">Floor edges: tap spots where the floor meets the walls, all around the room (3 or more). Ceiling edges: tap where the ceiling meets a wall, a few spots.</p>
+      <div class="chips"><button type="button" id="scaleClear">Clear</button></div>
+      <p class="note" id="scaleOut"></p>
+    </section>
+
     <section class="card">
-      <h2><i>6</i>Export</h2>
+      <h2><i>7</i>Export</h2>
       <div class="exports">
         <button type="button" id="xPng"><span>Hybrid PNG</span><small>8-bit + log overrange in alpha</small></button>
         <button type="button" id="xExr"><span>OpenEXR</span><small>32-bit float, ZIP, for Blender</small></button>
@@ -940,6 +965,74 @@ const HH = (() => {
     return { results: res, dir: m, el: Math.asin(m[2]) * 180 / Math.PI, az: Math.atan2(m[1], m[0]) * 180 / Math.PI, spread, pixel: panoPix(m, w, h), used: ok.length };
   }
 
+  // ---------- scene scale (equirect, Blender layout, camera at the origin, floor at z = -camH) ----------
+  /* Camera height from an object of known height standing on the floor: base and top taps. */
+  function cameraHeightFromObject(base, top, H, w, h) {
+    const rb = panoDir(base[0], base[1], w, h), rt = panoDir(top[0], top[1], w, h);
+    if (rb[2] > -0.01) return { error: "The object's base has to be on the floor, below the horizon." };
+    const hb = Math.hypot(rb[0], rb[1]), ht = Math.hypot(rt[0], rt[1]);
+    if (ht < 1e-6) return { error: 'The top is straight overhead; pick another object.' };
+    const k = (hb / -rb[2]) * (rt[2] / ht);               // (height of top - camera) / camera height
+    if (1 + k <= 0.05) return { error: 'The top has to be above the base.' };
+    return { camH: H / (1 + k) };
+  }
+  // Floor/wall taps -> points on the floor plan (x, y), metres.
+  function floorPoint(p, camH, w, h) {
+    const d = panoDir(p[0], p[1], w, h);
+    if (d[2] > -0.01) return null;
+    const t = camH / -d[2]; return [d[0] * t, d[1] * t];
+  }
+  function convexHull(pts) {
+    const P = pts.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]); if (P.length < 3) return P;
+    const cr = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    const lo = [], up = [];
+    for (const p of P) { while (lo.length >= 2 && cr(lo[lo.length - 2], lo[lo.length - 1], p) <= 0) lo.pop(); lo.push(p); }
+    for (const p of P.slice().reverse()) { while (up.length >= 2 && cr(up[up.length - 2], up[up.length - 1], p) <= 0) up.pop(); up.push(p); }
+    return lo.slice(0, -1).concat(up.slice(0, -1));
+  }
+  // Distance from the origin along the horizontal direction (dx, dy) to the room outline (convex polygon).
+  function wallDistance(poly, dx, dy) {
+    let best = Infinity; const n = poly.length;
+    for (let i = 0; i < n; i++) {
+      const a = poly[i], b = poly[(i + 1) % n], ex = b[0] - a[0], ey = b[1] - a[1];
+      const den = dx * ey - dy * ex; if (Math.abs(den) < 1e-12) continue;
+      const t = (a[0] * ey - a[1] * ex) / den, u = (a[0] * dy - a[1] * dx) / den;
+      if (t > 0 && u >= -1e-9 && u <= 1 + 1e-9) best = Math.min(best, t);
+    }
+    return best;
+  }
+  // Smallest rectangle around the outline: room width x depth and its rotation.
+  function roomRect(poly) {
+    let best = null;
+    for (let a = 0; a < 90; a += 0.5) {
+      const c = Math.cos(a * Math.PI / 180), s = Math.sin(a * Math.PI / 180);
+      let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+      for (const [x, y] of poly) { const u = x * c + y * s, v = -x * s + y * c; x0 = Math.min(x0, u); x1 = Math.max(x1, u); y0 = Math.min(y0, v); y1 = Math.max(y1, v); }
+      const area = (x1 - x0) * (y1 - y0); if (!best || area < best.area) best = { area, w: x1 - x0, d: y1 - y0, angle: a };
+    }
+    return best;
+  }
+  /* Everything at once. floorTaps / ceilTaps are pixel taps on the panorama. Returns the room in metres. */
+  function sceneScale(camH, floorTaps, ceilTaps, w, h) {
+    const pts = floorTaps.map(p => floorPoint(p, camH, w, h)).filter(Boolean);
+    const poly = pts.length >= 3 ? convexHull(pts) : null;
+    const ceil = [];
+    for (const p of ceilTaps) {
+      const d = panoDir(p[0], p[1], w, h), hz = Math.hypot(d[0], d[1]); if (d[2] < 0.01 || hz < 1e-6) continue;
+      let r = poly ? wallDistance(poly, d[0] / hz, d[1] / hz) : Infinity;
+      if (!isFinite(r) && pts.length) {                     // no outline yet: the floor tap closest in direction
+        const az = Math.atan2(d[1], d[0]);
+        const near = pts.map(q => ({ q, da: Math.abs(((Math.atan2(q[1], q[0]) - az + 3 * Math.PI) % (2 * Math.PI)) - Math.PI) })).sort((a, b) => a.da - b.da)[0];
+        if (near.da < 0.35) r = Math.hypot(near.q[0], near.q[1]);
+      }
+      if (isFinite(r)) ceil.push(r * d[2] / hz);
+    }
+    ceil.sort((a, b) => a - b);
+    const ceiling = ceil.length ? ceil[ceil.length >> 1] : null;
+    const rect = poly ? roomRect(poly) : null;
+    return { camH, ceiling, walls: poly, rect, floorPts: pts.length, ceilPts: ceil.length };
+  }
+
   // ---------- AI outpainting round trip ----------
   // Distance (px, capped) from each real pixel to the nearest pixel outside the frame, wrapping horizontally.
   function insideDistance(inside, w, h, cap) {
@@ -1151,7 +1244,7 @@ const HH = (() => {
     return concat([lh, nm, data, ch, nm, eo]);
   }
 
-  return { S2L, l2s, l2sExact, DEFAULT_RANGE, starburst, addLightAt, sunRadiusPx, detect, measure, dirOf, exifFocal, vanishingPoint, calibrate, outpaintMask, mergeReal, sunFromShadows, panoDir, panoPix, edgeBlur, groundDepth, dofFit, lensInfo, fFrom35, upFrom, plateToPano, assign, build, getLin, hybridRGBA, encodePNG, decodePNG, fromHybrid, encodeEXR, encodeHDR, zipStore, crc32 };
+  return { S2L, l2s, l2sExact, DEFAULT_RANGE, starburst, addLightAt, sunRadiusPx, detect, measure, dirOf, exifFocal, vanishingPoint, calibrate, outpaintMask, mergeReal, sunFromShadows, panoDir, panoPix, cameraHeightFromObject, sceneScale, wallDistance, edgeBlur, groundDepth, dofFit, lensInfo, fFrom35, upFrom, plateToPano, assign, build, getLin, hybridRGBA, encodePNG, decodePNG, fromHybrid, encodeEXR, encodeHDR, zipStore, crc32 };
 })();
 if (typeof module !== 'undefined') module.exports = HH;
 </script>
@@ -1159,7 +1252,7 @@ if (typeof module !== 'undefined') module.exports = HH;
 {
 const $ = id => document.getElementById(id);
 const PRESETS = [['Indoor lamps', 4, 60], ['Overcast sky', 2, 40], ['Studio softboxes', 3, 25], ['Sun and sky', 8, 50000]];
-const S = { img: null, det: null, hdr: null, name: 'probe', hybrid: false, mode: 'result', sel: 0, map: null, pw: 0, ph: 0, pick: null, lit: null, shadow: null, meas: null, sunPick: false, sunPt: null, sfs: { on: false, pts: [], triples: [], res: null }, plate: null, lens: { A: [], B: [], draw: null, pend: null, exif: null, dof: [], dofPick: false } };
+const S = { img: null, det: null, hdr: null, name: 'probe', hybrid: false, mode: 'result', sel: 0, map: null, pw: 0, ph: 0, pick: null, lit: null, shadow: null, meas: null, sunPick: false, sunPt: null, sfs: { on: false, pts: [], triples: [], res: null }, scale: { mode: null, obj: [], floor: [], ceil: [], res: null }, plate: null, lens: { A: [], B: [], draw: null, pend: null, exif: null, dof: [], dofPick: false } };
 const view = $('view'), ctx = view.getContext('2d'), marks = $('marks');
 let dl; // downloads namespace, if the host offers one
 
@@ -1218,7 +1311,7 @@ async function fresh() {
   $('wrap').checked = Math.abs(w / h - 2) < 0.05;
   const ma = Math.max(4, Math.round(w * h * 2e-5));
   $('minArea').max = Math.max(2000, ma * 4); $('minArea').value = ma;
-  S.sel = 0; S.sunPt = null; S.sunPick = false; S.sfs = { on: false, pts: [], triples: [], res: null }; $('shadowOut').textContent = ''; shadowUI(); $('sunOut').textContent = ''; syncLabels(); setupPreview(); lensInit();
+  S.sel = 0; S.sunPt = null; S.sunPick = false; S.sfs = { on: false, pts: [], triples: [], res: null }; $('shadowOut').textContent = ''; shadowUI(); S.scale = { mode: null, obj: [], floor: [], ceil: [], res: null }; $('scaleOut').textContent = ''; scaleUI(); $('sunOut').textContent = ''; syncLabels(); setupPreview(); lensInit();
   await detect(true);
 }
 
@@ -1288,6 +1381,9 @@ function drawMarks() {
     if (t[1]) lensSvg += ln(t[0], t[1], '#5ad1ff'); if (t[2]) lensSvg += ln(t[1], t[2], '#ffd21f', true);
     t.forEach((p, k) => { lensSvg += dot(p, ['base', 'top', 'shadow'][k] + (S.sfs.triples.length + (S.sfs.pts.length ? 1 : 0) > 1 ? ' ' + (i + 1) : ''), ['#5ad1ff', '#5ad1ff', '#ffd21f'][k]); });
   }
+  for (const p of S.scale.floor) lensSvg += dot(p, '', '#4ade80');
+  for (const p of S.scale.ceil) lensSvg += dot(p, '', '#c084fc');
+  if (S.scale.obj[0]) { lensSvg += dot(S.scale.obj[0], 'base', '#5ad1ff'); if (S.scale.obj[1]) lensSvg += ln(S.scale.obj[0], S.scale.obj[1], '#5ad1ff') + dot(S.scale.obj[1], 'top', '#5ad1ff'); }
   if (S.sfs.res && S.sfs.res.pixel) { const p = S.sfs.res.pixel; lensSvg += `<circle cx="${p[0] * sx}" cy="${p[1] * sx}" r="12" fill="none" stroke="#ffd21f" stroke-width="2.5"/><circle cx="${p[0] * sx}" cy="${p[1] * sx}" r="3" fill="#ffd21f"/>`; }
   if (!S.det) { marks.innerHTML = lensSvg; return; }
   const pr = Math.max(3, S.img.w * 0.004) * sx;
@@ -1372,7 +1468,8 @@ async function exportAs(kind) {
       let peak = 1; if (S.hdr) for (let i = 0; i < S.hdr.sv.length; i++) if (S.hdr.sv[i] > peak) peak = S.hdr.sv[i];
       const range = Math.max(HH.DEFAULT_RANGE, Math.pow(2, Math.ceil(Math.log2(peak * 1.001))));
       const rgba = HH.hybridRGBA(S.img, S.hdr, range);
-      await save(S.name + '_hybrid.png', await HH.encodePNG(S.img.w, S.img.h, rgba, { HybridHDR: `v1;range=${range};encoding=log;alpha255=ldr` }));
+      const text = { HybridHDR: `v1;range=${range};encoding=log;alpha255=ldr` }, sj = sceneJSON(); if (sj) text.HybridHDRScene = sj;
+      await save(S.name + '_hybrid.png', await HH.encodePNG(S.img.w, S.img.h, rgba, text));
       if (range > HH.DEFAULT_RANGE) $('xNote').textContent = `Brightest light ×${fmt(peak)}, so this PNG uses a range of ${range.toLocaleString()} (steps of ${((Math.exp(Math.log(range) / 255) - 1) * 100).toFixed(1)}%). The Blender add-on reads it from the file.`;
     } else if (kind === 'exr') await save(S.name + '.exr', await HH.encodeEXR(S.img, S.hdr));
     else await save(S.name + '.hdr', HH.encodeHDR(S.img, S.hdr));
@@ -1543,12 +1640,54 @@ $('shadowPick').onclick = () => {
   S.sfs.on = !S.sfs.on; if (!S.sfs.on) S.sfs.pts = [];
   S.sunPick = false; S.pick = null; S.lens.draw = null; S.lens.dofPick = false; shadowUI(); drawMarks();
 };
-$('shadowClear').onclick = () => { S.sfs = { on: false, pts: [], triples: [], res: null }; $('shadowOut').textContent = ''; shadowUI(); drawMarks(); };
+$('shadowClear').onclick = () => { S.sfs = { on: false, pts: [], triples: [], res: null }; $('shadowOut').textContent = ''; shadowUI(); S.scale = { mode: null, obj: [], floor: [], ceil: [], res: null }; $('scaleOut').textContent = ''; scaleUI(); drawMarks(); };
 $('shadowPlace').onclick = async () => {
   const r = S.sfs.res; if (!r || !r.dir || !S.det) return;
   S.sfs.on = false; S.sunPt = [r.pixel[0], r.pixel[1]]; busy(true);
   await later(() => applySun()); await rebuild(); busy(false); sunUI(); shadowUI(); drawMarks();
 };
+
+// ---------- scene scale ----------
+const objHeight = () => $('objKind').value === 'other' ? Math.max(0.05, +$('objOther').value || 1) : +$('objKind').value;
+function scaleUI() {
+  const pano = panoNow() && !S.hybrid, m = S.scale.mode;
+  ['objPick', 'floorPick', 'ceilPick', 'camH2'].forEach(id => $(id).disabled = !pano);
+  $('objPick').textContent = m === 'obj' ? (S.scale.obj.length ? 'Tap the top of the object…' : 'Tap where the object meets the floor…') : 'Measure camera height from the object';
+  $('floorPick').textContent = m === 'floor' ? `Tap floor edges… (${S.scale.floor.length}) tap here to stop` : `Trace floor edges${S.scale.floor.length ? ` (${S.scale.floor.length})` : ''}`;
+  $('ceilPick').textContent = m === 'ceil' ? `Tap ceiling edges… (${S.scale.ceil.length}) tap here to stop` : `Trace ceiling edges${S.scale.ceil.length ? ` (${S.scale.ceil.length})` : ''}`;
+  [['objPick', 'obj'], ['floorPick', 'floor'], ['ceilPick', 'ceil']].forEach(([id, k]) => $(id).classList.toggle('go', m === k));
+  $('objOtherRow').hidden = $('objKind').value !== 'other';
+  if (!pano && S.img) $('scaleOut').textContent = 'Needs a 360° panorama: place the frame in a probe first (step 2), or load a 2:1 image.';
+}
+function measureObject() {
+  const r = HH.cameraHeightFromObject(S.scale.obj[0], S.scale.obj[1], objHeight(), S.img.w, S.img.h);
+  if (r.error) { $('scaleOut').textContent = r.error; S.scale.obj = []; return; }
+  $('camH2').value = +r.camH.toFixed(3);
+  S.scale.objNote = `Camera height ${r.camH.toFixed(2)} m, from a ${objHeight()} m object.`;
+}
+function solveScale() {
+  if (!panoNow()) return;
+  const camH = Math.max(0.05, +$('camH2').value || 1.6);
+  const r = HH.sceneScale(camH, S.scale.floor, S.scale.ceil, S.img.w, S.img.h); S.scale.res = r;
+  const parts = [S.scale.objNote || `Camera ${camH.toFixed(2)} m above the floor.`];
+  if (r.ceiling != null) parts.push(`Ceiling ${(camH + r.ceiling).toFixed(2)} m high (${r.ceiling.toFixed(2)} m above the camera, from ${r.ceilPts} tap${r.ceilPts > 1 ? 's' : ''}).`);
+  else if (S.scale.ceil.length) parts.push('Ceiling: trace at least one floor edge in the same direction first.');
+  if (r.rect) parts.push(`Room about ${r.rect.w.toFixed(1)} × ${r.rect.d.toFixed(1)} m, from ${r.floorPts} floor taps.`);
+  else if (S.scale.floor.length) parts.push(`Room outline: tap ${3 - S.scale.floor.length} more floor edge${3 - S.scale.floor.length > 1 ? 's' : ''}.`);
+  $('scaleOut').textContent = parts.join(' ') + ' Saved into the hybrid PNG on export.';
+}
+$('objPick').onclick = () => { if (!panoNow()) return; S.scale.mode = S.scale.mode === 'obj' ? null : 'obj'; S.scale.obj = []; S.sfs.on = false; S.sunPick = false; S.pick = null; scaleUI(); drawMarks(); };
+$('floorPick').onclick = () => { if (!panoNow()) return; S.scale.mode = S.scale.mode === 'floor' ? null : 'floor'; S.sfs.on = false; S.sunPick = false; S.pick = null; scaleUI(); };
+$('ceilPick').onclick = () => { if (!panoNow()) return; S.scale.mode = S.scale.mode === 'ceil' ? null : 'ceil'; S.sfs.on = false; S.sunPick = false; S.pick = null; scaleUI(); };
+$('scaleClear').onclick = () => { S.scale = { mode: null, obj: [], floor: [], ceil: [], res: null }; $('scaleOut').textContent = ''; scaleUI(); drawMarks(); };
+$('objKind').addEventListener('change', scaleUI);
+$('camH2').addEventListener('input', () => { S.scale.objNote = null; solveScale(); });
+// the scene scale as stored in the PNG: metres, in the probe's own directions (Blender layout)
+function sceneJSON() {
+  const r = S.scale.res; if (!r || !panoNow()) return null;
+  return JSON.stringify({ v: 1, camera_height: +r.camH.toFixed(4), ceiling: r.ceiling == null ? null : +r.ceiling.toFixed(4),
+    walls: r.walls ? r.walls.map(p => [+p[0].toFixed(4), +p[1].toFixed(4)]) : null });
+}
 
 // ---------- lens & framing ----------
 const D2R = Math.PI / 180, R2D = 180 / Math.PI;
@@ -1729,6 +1868,12 @@ view.addEventListener('click', e => {
     if (e.error) $('dofOut').textContent = e.error;
     else S.lens.dof.push({ x: e.x, y: e.y, width: e.width, d: null, auto: true });
     dofUpdate(); lensUI(); drawMarks(); return;
+  }
+  if (S.scale.mode) {
+    const m = S.scale.mode;
+    if (m === 'obj') { S.scale.obj.push([x, y]); if (S.scale.obj.length === 2) { measureObject(); S.scale.mode = null; } }
+    else S.scale[m].push([x, y]);
+    solveScale(); scaleUI(); drawMarks(); return;
   }
   if (S.sfs.on) {
     S.sfs.pts.push([x, y]);

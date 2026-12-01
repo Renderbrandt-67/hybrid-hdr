@@ -5,11 +5,17 @@ An HDR light probe that fits in an 8-bit PNG. The RGB channels are the image as 
 ## Tools
 
 **Hybrid HDR Light Probe** (web app): [open it](https://Renderbrandt-67.github.io/hybrid-hdr/)
-Turns an ordinary 8-bit photo, panorama or film frame into an HDR light probe. It finds the clipped light sources and rebuilds them above white, using the glow around each light to estimate its colour. A starburst marks the sun or a bare bulb as the brightest light; large blown-out areas are treated as sky; and you can mark the key light yourself with ☀, or tap "Point out the sun" to build the sun at its true 0.53° size for sharp shadows. You set the strengths, or measure them from a shadow in the scene. For non-panoramic frames, it estimates the lens (FOV, tilt, roll and depth of field) and places the frame in a 360° probe at its true angular size. The rest of the sphere can be filled with AI: it exports the probe and a mask for an outpainting tool (ChatGPT, Skybox AI, Photoshop Generative Fill), suggests a prompt with the sun's exact direction, and puts your real pixels back over the result. If the sun isn't visible, it can find it from the shadows of upright objects. It exports a hybrid PNG, OpenEXR or Radiance .hdr. It runs in any browser with no install, and also works offline: download `index.html` and open it.
+Turns an ordinary 8-bit photo, panorama or film frame into an HDR light probe. It finds the clipped light sources and rebuilds them above white, using the glow around each light to estimate its colour. A starburst marks the sun or a bare bulb as the brightest light; large blown-out areas are treated as sky; and you can mark the key light yourself with ☀, or tap "Point out the sun" to build the sun at its true 0.53° size for sharp shadows. You set the strengths, or measure them from a shadow in the scene. For non-panoramic frames, it estimates the lens (FOV, tilt, roll and depth of field) and places the frame in a 360° probe at its true angular size. The rest of the sphere can be filled with AI: it exports the probe and a mask for an outpainting tool (ChatGPT, Skybox AI, Photoshop Generative Fill), suggests a prompt with the sun's exact direction, and puts your real pixels back over the result. If the sun isn't visible, it can find it from the shadows of upright objects. For indoor scenes it measures the room: camera height (typed, or from a door or other object of known height), the floor outline and the ceiling height, saved inside the hybrid PNG for the Blender light rig. It exports a hybrid PNG, OpenEXR or Radiance .hdr. It runs in any browser with no install, and also works offline: download `index.html` and open it.
 
 **Hybrid HDR PNG for Blender** (extension, [`blender/hybrid_hdr_png`](blender/hybrid_hdr_png))
 Brings the hybrid format into Blender 4.2+. It imports hybrid PNGs as a world environment and decodes them in the shader, so the probe uses 4 bytes per pixel instead of 16. It also exports any HDRI to the format, one at a time or a whole folder at once.
-Install it by downloading [`hybrid_hdr_png-1.0.0.zip`](https://github.com/Renderbrandt-67/hybrid-hdr/raw/main/dist/hybrid_hdr_png-1.0.0.zip) (also on [Releases](../../releases)) and dragging it into Blender, or use Preferences > Get Extensions > Install from Disk.
+
+It also turns HDRIs into real lights (World properties > Hybrid HDR PNG > Lights from HDRI), for any HDRI, hybrid or not:
+- **Add Sun from HDRI**: a Sun lamp with the sun's direction, colour, strength and angular size, and the sun removed from the HDRI so it isn't counted twice.
+- **Build Light Rig**: each bright area (lamps, windows, softboxes) becomes an area light with matching colour and power. With the scene scale from the web tool, lights are mounted on the measured ceiling and walls; otherwise on a box room or a sphere you set.
+
+Light units were measured in Cycles: a Sun lamp's strength equals the irradiance of the sun disc (radiance × solid angle), and an area light's radiance is power / (π × area).
+Install it by downloading [`hybrid_hdr_png-1.1.0.zip`](https://github.com/Renderbrandt-67/hybrid-hdr/raw/main/dist/hybrid_hdr_png-1.1.0.zip) (also on [Releases](../../releases)) and dragging it into Blender, or use Preferences > Get Extensions > Install from Disk.
 It adds File > Import / Export > Hybrid HDR PNG, and a panel in World properties.
 To batch-convert from the command line: `blender -b -P blender/hybrid_hdr_png/__init__.py -- HDRI_FOLDER OUT_FOLDER --recursive`
 
@@ -26,6 +32,8 @@ blender -b -P hybrid_compare.py -- studio.exr sky.hdr --out compare --samples 25
 |---|---|
 | 255 | An ordinary 8-bit sRGB pixel, untouched |
 | < 255 | RGB = the light's colour (brightest channel = 1.0); brightness = `range ^ ((255 − alpha) / 255)` |
+
+Optional `tEXt` chunk `HybridHDRScene`: JSON with `camera_height` (m), `ceiling` (m above the camera) and `walls` (the floor outline, metres, in the probe's own directions).
 
 `range` is stored in a PNG `tEXt` chunk: `HybridHDR` = `v1;range=65536;encoding=log;alpha255=ldr`. The default 65536 gives about 4.4% brightness steps from 1× to 65,536×. The web tool raises it in powers of two when a light is brighter (a true-size sun can reach several hundred thousand), so decoders must read `range` from the file.
 

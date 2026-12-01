@@ -1,9 +1,9 @@
 schema_version = "1.0.0"
 
 id = "hybrid_hdr_png"
-version = "1.0.0"
+version = "1.1.0"
 name = "Hybrid HDR PNG"
-tagline = "8-bit HDRIs with overrange light in alpha, decoded in shader"
+tagline = "8-bit HDRIs with overrange light; sun and light rigs from HDRIs"
 maintainer = "Renderbrandt"
 type = "add-on"
 website = "https://renderbrandt.com"
