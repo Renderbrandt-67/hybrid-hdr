@@ -2,6 +2,8 @@
 
 An HDR light probe that fits in an 8-bit PNG. The RGB channels are the image as usual; the alpha channel stores only the light above 1.0, on a log scale. In Blender, the probe stays an 8-bit texture and uses a quarter of the VRAM of a float EXR.
 
+**New here? Read the [step-by-step guide](docs/guide.md)** from photo to lit Blender scene.
+
 ## Tools
 
 **Hybrid HDR Light Probe** (web app): [open it](https://Renderbrandt-67.github.io/hybrid-hdr/)
