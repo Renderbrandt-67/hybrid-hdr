@@ -40,6 +40,8 @@ Which steps you need depends on what you start from:
 
 The viewer has three views and an exposure slider: **Result** (the rebuilt probe), **Original** (the 8-bit input) and **Over 1.0** (a heat map of everything above white). Pull the exposure down to check the lights: rebuilt lights stay bright and keep their colour, while the original's clipped whites go grey.
 
+To zoom, use the mouse wheel, **− / +** or a two-finger pinch, and drag to move around; **Fit** shows the whole image. Zoomed in, the view is drawn from the full-resolution image, and every tap tool still lands on the exact pixel.
+
 Opening a hybrid PNG that the app exported earlier decodes it directly; there is nothing to detect, and you can export it again as EXR or HDR.
 
 ## Step 2 · Lens and framing (card 2, normal photos only)

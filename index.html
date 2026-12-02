@@ -30,6 +30,8 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:20px;padding:0 m
 .stage{position:relative;background:var(--stage);border-radius:10px;overflow:hidden}
 .stage canvas{display:block;width:100%;height:auto;cursor:crosshair}
 .stage svg{position:absolute;pointer-events:none}
+.stage canvas{touch-action:pan-y}.stage.zoomed canvas{touch-action:none}.stage.panning canvas{cursor:grabbing}
+.zoom{display:flex;align-items:center;gap:4px}.zoom button{min-width:34px;padding:4px 8px}.zoom output{min-width:44px;text-align:center;font-variant-numeric:tabular-nums}
 .stage.drag{outline:3px dashed var(--hot);outline-offset:-8px}
 .busy{position:absolute;left:12px;top:12px;background:#000a;color:#fff;font-size:13px;padding:4px 10px;border-radius:20px;display:none}
 .busy.on{display:block}
@@ -103,10 +105,11 @@ button:disabled{opacity:.45;cursor:default}
         <button type="button" data-mode="original" aria-pressed="false">Original</button>
         <button type="button" data-mode="heat" aria-pressed="false">Over 1.0</button>
       </div>
+      <div class="zoom" role="group" aria-label="Zoom"><button type="button" id="zoomMinus" aria-label="Zoom out">−</button><output id="zoomOut">Fit</output><button type="button" id="zoomPlus" aria-label="Zoom in">+</button><button type="button" id="zoomFit">Fit</button></div>
       <label class="ev">Exposure <input type="range" id="ev" min="-16" max="4" step="0.25" value="0"><output id="evOut">0 EV</output></label>
     </div>
     <p class="stat" id="stat"></p>
-    <p class="hint">Pull exposure down: rebuilt lights stay bright and keep their colour, while the original's clipped whites go grey. Tap a light to set its value.</p>
+    <p class="hint">Zoom with the mouse wheel, + and −, or two fingers; drag to move around when zoomed. Pull exposure down: rebuilt lights stay bright and keep their colour, while the original's clipped whites go grey. Tap a light to set its value.</p>
   </div>
 
   <div class="panel">
@@ -1405,12 +1408,44 @@ async function rebuild() {
 }
 
 // ---------- preview ----------
-function setupPreview() {
+function setupPreview() { S.win = { x0: 0, y0: 0, z: 1 }; buildMap(); }
+// The view shows a window of the image: zoom z (1 = whole image) from (x0, y0). Zoomed in, the preview is resampled
+// from the full-resolution image, so detail beyond the 1600 px preview shows up.
+function winSize() { return [S.img.w / S.win.z, S.img.h / S.win.z]; }
+function clampWin() {
+  const [vw, vh] = winSize();
+  S.win.x0 = Math.max(0, Math.min(S.img.w - vw, S.win.x0)); S.win.y0 = Math.max(0, Math.min(S.img.h - vh, S.win.y0));
+}
+function buildMap() {
   const { w, h } = S.img, pw = Math.min(w, 1600), ph = Math.max(1, Math.round(h * pw / w));
-  view.width = pw; view.height = ph; S.pw = pw; S.ph = ph;
-  const map = new Int32Array(pw * ph);
-  for (let y = 0; y < ph; y++) { const sy = Math.min(h - 1, Math.floor((y + .5) * h / ph)); for (let x = 0; x < pw; x++) map[y * pw + x] = sy * w + Math.min(w - 1, Math.floor((x + .5) * w / pw)); }
-  S.map = map;
+  if (view.width !== pw || view.height !== ph) { view.width = pw; view.height = ph; }
+  S.pw = pw; S.ph = ph; clampWin();
+  const [vw, vh] = winSize(), { x0, y0 } = S.win, map = new Int32Array(pw * ph), xs = new Int32Array(pw);
+  for (let x = 0; x < pw; x++) xs[x] = Math.min(w - 1, Math.floor(x0 + (x + .5) * vw / pw));
+  for (let y = 0; y < ph; y++) { const sy = Math.min(h - 1, Math.floor(y0 + (y + .5) * vh / ph)), row = y * pw, base = sy * w; for (let x = 0; x < pw; x++) map[row + x] = base + xs[x]; }
+  S.map = map; zoomUI();
+}
+// image coordinates under a client point
+function toImg(cx, cy) {
+  const r = view.getBoundingClientRect(), [vw, vh] = winSize();
+  return [S.win.x0 + (cx - r.left) / r.width * vw, S.win.y0 + (cy - r.top) / r.height * vh];
+}
+let zoomT = 0;
+function zoomTo(z, cx, cy) {
+  if (!S.img) return;
+  const maxZ = Math.max(1, S.img.w / 200);
+  z = Math.max(1, Math.min(maxZ, z));
+  const r = view.getBoundingClientRect();
+  if (cx == null) { cx = r.left + r.width / 2; cy = r.top + r.height / 2; }
+  const [ix, iy] = toImg(cx, cy), fx = (cx - r.left) / r.width, fy = (cy - r.top) / r.height;
+  S.win.z = z; const [vw, vh] = winSize(); S.win.x0 = ix - fx * vw; S.win.y0 = iy - fy * vh;
+  redrawView();
+}
+function redrawView() { cancelAnimationFrame(zoomT); zoomT = requestAnimationFrame(() => { buildMap(); render(); }); }
+function zoomUI() {
+  const z = S.win ? S.win.z : 1, pix = S.img ? z * S.pw / S.img.w : 1;
+  $('zoomOut').textContent = z <= 1.001 ? 'Fit' : pix >= 0.995 ? `${Math.round(pix * 100)}%` : `${z.toFixed(z < 10 ? 1 : 0)}×`;
+  $('zoomFit').disabled = z <= 1.001; $('stage').classList.toggle('zoomed', z > 1.001);
 }
 const HEAT = [[43, 108, 255], [0, 194, 168], [255, 210, 31], [255, 90, 31], [255, 255, 255]];
 function heat(t) { t = Math.max(0, Math.min(1, t)) * 4; const i = Math.min(3, Math.floor(t)), f = t - i, a = HEAT[i], b = HEAT[i + 1]; return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f]; }
@@ -1436,7 +1471,7 @@ function drawMarks() {
   marks.style.left = (r.left - st.left) + 'px'; marks.style.top = (r.top - st.top) + 'px';
   marks.setAttribute('width', r.width); marks.setAttribute('height', r.height);
   if (!S.img || !r.width) { marks.innerHTML = ''; return; }
-  const sx = r.width / S.img.w;
+  const sx = r.width / (S.img.w / S.win.z), gx = -S.win.x0 * sx, gy = -S.win.y0 * sx;
   let lensSvg = '';
   if (!S.plate) {
     const seg = (l, col) => `<line x1="${l[0][0] * sx}" y1="${l[0][1] * sx}" x2="${l[1][0] * sx}" y2="${l[1][1] * sx}" stroke="${col}" stroke-width="2.5" stroke-linecap="round"/>`;
@@ -1455,16 +1490,16 @@ function drawMarks() {
   for (const p of S.scale.ceil) lensSvg += dot(p, '', '#c084fc');
   if (S.scale.obj[0]) { lensSvg += dot(S.scale.obj[0], 'base', '#5ad1ff'); if (S.scale.obj[1]) lensSvg += ln(S.scale.obj[0], S.scale.obj[1], '#5ad1ff') + dot(S.scale.obj[1], 'top', '#5ad1ff'); }
   if (S.sfs.res && S.sfs.res.pixel) { const p = S.sfs.res.pixel; lensSvg += `<circle cx="${p[0] * sx}" cy="${p[1] * sx}" r="12" fill="none" stroke="#ffd21f" stroke-width="2.5"/><circle cx="${p[0] * sx}" cy="${p[1] * sx}" r="3" fill="#ffd21f"/>`; }
-  if (!S.det) { marks.innerHTML = lensSvg; return; }
+  if (!S.det) { marks.innerHTML = `<g transform="translate(${gx},${gy})">${lensSvg}</g>`; return; }
   const pr = Math.max(3, S.img.w * 0.004) * sx;
   const patchMark = (p, t, col) => p ? `<circle cx="${p[0] * sx}" cy="${p[1] * sx}" r="${Math.max(6, pr)}" fill="none" stroke="${col}" stroke-width="2"/><text x="${p[0] * sx}" y="${p[1] * sx - Math.max(6, pr) - 4}" text-anchor="middle" font-size="12" font-weight="600" fill="${col}" stroke="#000" stroke-width="3" paint-order="stroke" font-family="Inter,sans-serif">${t}</text>` : '';
-  marks.innerHTML = lensSvg + patchMark(S.lit, 'lit', '#ffd21f') + patchMark(S.shadow, 'shadow', '#7fb6ff') + S.det.lights.map(l => {
+  marks.innerHTML = `<g transform="translate(${gx},${gy})">` + lensSvg + patchMark(S.lit, 'lit', '#ffd21f') + patchMark(S.shadow, 'shadow', '#7fb6ff') + S.det.lights.map(l => {
     const x = l.cx * sx, y = l.cy * sx, rad = Math.max(9, (Math.sqrt(l.area / Math.PI) + l.glow) * sx + 4), sel = l.id === S.sel;
-    const lx = Math.min(r.width - 10, x + rad * .72 + 8), ly = Math.max(12, y - rad * .72 - 4);
+    const lx = x + rad * .72 + 8, ly = y - rad * .72 - 4;
     const keyish = l.role === 'key' || l.role === 'starburst';
     return `<circle cx="${x}" cy="${y}" r="${rad}" fill="none" stroke="${sel ? '#ff5a36' : keyish ? '#ffd21f' : l.role === 'sky' ? '#9ab' : '#fff'}" stroke-width="${sel || keyish ? 2.5 : 1.5}" stroke-opacity=".9"${l.role === 'sky' ? ' stroke-dasharray="4 4"' : ''}/>` +
       `<g><circle cx="${lx}" cy="${ly}" r="10" fill="${sel ? '#ff5a36' : keyish ? '#ffd21f' : '#000c'}"/><text x="${lx}" y="${ly + 4}" text-anchor="middle" font-size="11" font-weight="600" fill="${keyish && !sel ? '#000' : '#fff'}" font-family="Inter,sans-serif">${keyish ? '☀' : l.id}</text></g>`;
-  }).join('');
+  }).join('') + '</g>';
 }
 const fmt = v => v >= 1000 ? Math.round(v).toLocaleString() : v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2);
 function stats() {
@@ -1941,9 +1976,38 @@ $('lights').addEventListener('change', e => {
   const l = S.det.lights.find(x => x.id === +inp.closest('.light').dataset.id);
   const v = parseFloat(inp.value); l.override = isFinite(v) && v >= 1 ? v : null; if (l.override == null) l.measuredColor = null; rebuild();
 });
+// ---------- zoom and pan ----------
+let panned = false;
+$('zoomPlus').onclick = () => zoomTo(S.win.z * 2); $('zoomMinus').onclick = () => zoomTo(S.win.z / 2); $('zoomFit').onclick = () => zoomTo(1);
+view.addEventListener('wheel', e => { if (!S.img) return; e.preventDefault(); zoomTo(S.win.z * Math.pow(2, -e.deltaY * (e.deltaMode ? 0.05 : 0.0025)), e.clientX, e.clientY); }, { passive: false });
+{
+  const pts = new Map(); let start = null;
+  view.addEventListener('pointerdown', e => {
+    if (!S.img) return;
+    pts.set(e.pointerId, [e.clientX, e.clientY]);
+    if (pts.size === 1) start = { x: e.clientX, y: e.clientY, x0: S.win.x0, y0: S.win.y0, moved: false };
+    if (pts.size === 2) { const [a, b] = [...pts.values()]; start = { pinch: Math.hypot(a[0] - b[0], a[1] - b[1]), z: S.win.z, moved: true }; }
+  });
+  view.addEventListener('pointermove', e => {
+    if (!pts.has(e.pointerId) || !start) return;
+    pts.set(e.pointerId, [e.clientX, e.clientY]);
+    if (pts.size === 2 && start.pinch) {
+      const [a, b] = [...pts.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+      zoomTo(start.z * d / start.pinch, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2); panned = true; return;
+    }
+    if (S.win.z <= 1.001) return;
+    const dx = e.clientX - start.x, dy = e.clientY - start.y;
+    if (!start.moved && Math.hypot(dx, dy) < 5) return;
+    if (!start.moved) { start.moved = true; try { view.setPointerCapture(e.pointerId); } catch (_) {} $('stage').classList.add('panning'); }
+    const r = view.getBoundingClientRect(), [vw] = winSize(), k = vw / r.width;
+    S.win.x0 = start.x0 - dx * k; S.win.y0 = start.y0 - dy * k; panned = true; redrawView();
+  });
+  const end = e => { pts.delete(e.pointerId); if (!pts.size) { $('stage').classList.remove('panning'); if (start && !start.moved) panned = false; start = null; } };
+  view.addEventListener('pointerup', end); view.addEventListener('pointercancel', end);
+}
 view.addEventListener('click', e => {
-  if (!S.img) return;
-  const r = view.getBoundingClientRect(), x = (e.clientX - r.left) / r.width * S.img.w, y = (e.clientY - r.top) / r.height * S.img.h;
+  if (!S.img || panned) { panned = false; return; }
+  const [x, y] = toImg(e.clientX, e.clientY);
   if (S.lens.dofPick && !S.plate) {
     S.lens.dofPick = false;
     const e = HH.edgeBlur(S.img, x, y, { win: Math.max(8, S.img.w * 0.008) });
