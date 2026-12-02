@@ -177,6 +177,8 @@ button:disabled{opacity:.45;cursor:default}
         <label class="row" style="grid-template-columns:auto 1fr">
           <input type="checkbox" id="aiMerge" checked> <span>Put my real pixels back (for mask-based tools; turn off for tools like HunyuanWorld that take the photo and place it themselves)</span></label>
         <div style="display:grid;gap:8px">
+          <label style="display:grid;gap:4px">What's in the photo <small>A few words, e.g. "gravel yard, brick warehouse, pine trees". Optional, but it beats the automatic guess.</small>
+            <input type="text" id="aiWhat" placeholder="gravel yard, brick warehouse, pine trees" style="width:100%;font:15px Inter,sans-serif;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--field);color:inherit"></label>
           <div class="pair">
             <button type="button" id="aiPrompt">Suggest prompt</button>
             <select id="aiFor" aria-label="Prompt for">
@@ -1648,7 +1650,10 @@ function suggestPrompt(kind) {
   // the scene
   const sunlit = (sun && sun.sun) || st.clip > 0.05;
   let scene = outdoor ? 'Outdoor scene' : 'Interior scene';
-  if (outdoor) {
+  const what = ($('aiWhat').value || '').trim().replace(/[.\s]+$/, '');
+  if (what) scene = `${scene}: ${what}`;
+  if (what) { /* the user's words describe the place; the colour guesses would only compete with them */ }
+  else if (outdoor) {
     const skyWord = st.sky < 0.04 ? '' : st.skySat > 0.3 ? 'a clear blue sky' : sunlit ? 'a bright, sunlit sky' : st.skySat > 0.12 ? 'a bright, slightly hazy sky' : 'a bright overcast sky';
     if (st.green > 0.2) scene += `, dense green foliage overhead and around${skyWord ? `, ${skyWord} showing through the leaves` : ''}`;
     else if (skyWord) scene += ` under ${skyWord}`;
@@ -1667,7 +1672,7 @@ function suggestPrompt(kind) {
   const red = cols.find(c => c.k === 'red'), pink = cols.find(c => c.k === 'pink');
   if (red && pink) { red.share += pink.share; cols.splice(cols.indexOf(pink), 1); }
   const extra = cols.filter(c => !(c.k === 'green' && st.green > 0.2) && c.k !== 'dark').slice(0, 3).map(c => `${word(c)} (${c.where} of the photo)`);
-  if (extra.length) scene += `; the photo also shows ${extra.join(', ')}`;
+  if (extra.length && !what) scene += `; the photo also shows ${extra.join(', ')}`;
   parts.push(scene + '.');
   // the light
   const warm = st.warmth > 1.25 ? 'warm' : st.warmth < 0.85 ? 'cool' : 'neutral';
@@ -1689,6 +1694,7 @@ $('aiPrompt').onclick = () => {
   $('aiPromptNote').textContent = keyDirection() ? '' : 'Tip: point out the sun (step 4) first, and the prompt gets its exact direction.';
 };
 $('aiFor').addEventListener('change', () => { if (!$('aiText').hidden) $('aiPrompt').click(); });
+$('aiWhat').addEventListener('input', () => { if (!$('aiText').hidden) $('aiPrompt').click(); });
 $('aiCopy').onclick = async () => {
   try { await navigator.clipboard.writeText($('aiText').value); $('aiPromptNote').textContent = 'Copied.'; }
   catch (e) { $('aiText').select(); $('aiPromptNote').textContent = 'Select the text and copy it with Ctrl+C.'; }

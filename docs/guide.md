@@ -59,7 +59,7 @@ Set the pitch before placing: the sun's height above the horizon and every later
 AI outpainting invents the rest of the sphere, which gives believable reflections and colour bleed around your frame. It appears under **AI fill** once the frame is placed.
 
 1. Click **Export for AI fill**. You get `…_ai_guide.png` (the 2:1 probe with your frame) and `…_ai_mask.png` (white = fill, black = keep).
-2. Pick the tool under **Suggest prompt** (*Skybox AI, Krea, HunyuanWorld*, *ChatGPT* or *Photoshop Generative Fill*) and click it. The prompt describes the scene from your pixels and gives the sun's exact direction if you have pointed it out (step 4). Edit it, then **Copy prompt**.
+2. Type a few words in **What's in the photo** (e.g. "gravel yard, brick warehouse, pine trees"). The app only measures colours and brightness, so it can't name objects; your words replace its guess. Then pick the tool under **Suggest prompt** (*Skybox AI, Krea, HunyuanWorld*, *ChatGPT* or *Photoshop Generative Fill*) and click it. The prompt describes the scene and gives the sun's exact direction if you have pointed it out (step 4). Edit it, then **Copy prompt**.
 3. Fill the panorama in the AI tool. Keep it 2:1 equirectangular; scale the guide down to about 2048 × 1024 first if the tool wants a smaller image.
 4. Back in the app, click **Load AI panorama**. With **Put my real pixels back** on, your frame is restored at full resolution and the seam is blended. Turn it off for tools that take your photo and place it themselves, such as HunyuanWorld.
 
