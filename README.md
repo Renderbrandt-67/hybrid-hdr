@@ -28,6 +28,15 @@ Checks whether the format holds up on your HDRIs. It renders a glossy product sc
 blender -b -P hybrid_compare.py -- studio.exr sky.hdr --out compare --samples 256 --res 1920x1080 --gpu
 ```
 
+**Hybrid HDR Timing** (script, [`blender/hybrid_timing.py`](blender/hybrid_timing.py))
+Measures render time with each HDRI as the original float file and as the hybrid PNG. Every render starts from a fresh scene, and the order alternates between repeats so neither version gets a warm cache. It reports the median setup time (image load, upload and the world's light-sampling map), sampling time and total, plus raw times in a CSV. `--map auto` uses Blender's default light-sampling map; `--map 2048` gives both versions the same map size for a like-for-like comparison.
+
+```
+blender -b --factory-startup -P hybrid_timing.py -- studio.exr sky.hdr --out timing --samples 256 --map 2048 --gpu
+```
+
+Measured on an RTX 4090 (Blender 5.2, 4K HDRIs, 256 samples, 960×540, 3 repeats): setup time is the same for both versions; sampling is about 7–14% slower with the hybrid because of the decode in the world shader; total render time is within 2–10% of the float version, with a quarter of the VRAM.
+
 ## The format
 
 | Alpha | Meaning |
