@@ -58,16 +58,16 @@ More background and test results: [docs/writeup.md](docs/writeup.md).
 
 Hybrid HDR is not the most compact HDR format. Its aim is narrower: an HDR light probe that is still an ordinary PNG, works in renderers with node shaders and no special GPU support, and covers sun-level brightness in 8 bits per channel.
 
-| Format | GPU memory per pixel | Range | Ordinary pixels | Notes |
-|---|---|---|---|---|
-| Float EXR / .hdr as Blender loads them | 16 bytes (RGBA float) | Full float | Stored as float | What Cycles uses today |
-| Half-float | 8 bytes | Up to 65,504 | Stored as float | Halves float memory |
-| **Hybrid HDR** | **4 bytes** (8-bit RGBA) | 1× to `range` (65,536× by default, adjustable) on a log scale, ~4.4% steps | **Untouched 8-bit sRGB** | Decoded in the shader; opens in any image viewer |
-| RGBM | 4 bytes | Small, typically 6–8× white, linear | Every pixel rescaled | Made for game lightmaps; too little range for a sun |
-| RGBE (Radiance .hdr) | 16 bytes once loaded | Huge, ~1% precision | Every pixel encoded | A disk format: its shared exponent can't be filtered, so renderers convert it to float |
-| BC6H | 1 byte | Half-float range | Every pixel compressed | Hardware HDR texture compression (DirectX, Vulkan, Metal); needs renderer support and an encoder |
+| Format | GPU memory per pixel | Range | Ordinary pixels | Encoding | Notes |
+|---|---|---|---|---|---|
+| Float EXR / .hdr as Blender loads them | 16 bytes (RGBA float) | Full float | Stored as float | None | What Cycles uses today |
+| Half-float | 8 bytes | Up to 65,504 | Stored as float | Instant: a simple conversion | Halves float memory |
+| **Hybrid HDR** | **4 bytes** (8-bit RGBA) | 1× to `range` (65,536× by default, adjustable) on a log scale, ~4.4% steps | **Untouched 8-bit sRGB** | **Fast: one simple formula per pixel, no search, no quality settings** | Decoded in the shader; opens in any image viewer |
+| RGBM | 4 bytes | Small, typically 6–8× white, linear | Every pixel rescaled | Fast: one formula per pixel | Made for game lightmaps; too little range for a sun |
+| RGBE (Radiance .hdr) | 16 bytes once loaded | Huge, ~1% precision | Every pixel encoded | Fast: one formula per pixel | A disk format: its shared exponent can't be filtered, so renderers convert it to float |
+| BC6H | 1 byte | Half-float range | Every pixel compressed | Slow at high quality: searches each 4×4 block for the best fit; needs an encoder such as NVIDIA Texture Tools or AMD Compressonator | Hardware HDR texture compression (DirectX, Vulkan, Metal); needs renderer support |
 
-**BC6H is the better choice where your renderer supports it.** It is a quarter of Hybrid HDR's size and decoded in hardware. Cycles doesn't use it, and neither do many tools, so Hybrid HDR fills that gap with nothing more than a PNG and a few shader nodes.
+**BC6H is the better choice where your renderer supports it.** It is a quarter of Hybrid HDR's size and decoded in hardware. Cycles doesn't use it, and neither do many tools, so Hybrid HDR fills that gap with nothing more than a PNG and a few shader nodes. Encoding is also quick and needs no special tools, so a whole folder of HDRIs can be converted in one batch, or an HDRI converted at load time.
 
 What Hybrid HDR gives up: bright pixels are stored less precisely than in RGBE (about 4.4% brightness steps, which tested invisible in lighting), and image editors that treat alpha as transparency can damage the data.
 
