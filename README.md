@@ -69,6 +69,8 @@ Hybrid HDR is not the most compact HDR format. Its aim is narrower: an HDR light
 
 **BC6H is the better choice where your renderer supports it.** It is a quarter of Hybrid HDR's size and decoded in hardware. Cycles doesn't use it, and neither do many tools, so Hybrid HDR fills that gap with nothing more than a PNG and a few shader nodes. Encoding is also quick and needs no special tools, so a whole folder of HDRIs can be converted in one batch, or an HDRI converted at load time.
 
+**It can start without an HDR capture.** RGBM, RGBE and BC6H only store HDR data, so they need a real HDR source. Hybrid HDR comes with a way to build a light probe from an ordinary 8-bit photo, panorama or film frame: the web tool finds the clipped lights, takes their colour from the glow around them and rebuilds them above white. The brightness of each light is an estimate, set by you or measured from a shadow in the scene, because the clipped pixels never recorded it. The result is plausible, art-directable lighting rather than measured lighting. Rebuilding HDR from a single image is an active research area; this is a practical, free version of it with control over each light.
+
 What Hybrid HDR gives up: bright pixels are stored less precisely than in RGBE (about 4.4% brightness steps, which tested invisible in lighting), and image editors that treat alpha as transparency can damage the data.
 
 ## License
